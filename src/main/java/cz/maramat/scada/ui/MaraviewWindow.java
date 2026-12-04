@@ -1,6 +1,15 @@
 package cz.maramat.scada.ui;
 
 import com.formdev.flatlaf.FlatLaf;
+import cz.maramat.scada.web.HmiSlotMap;
+import cz.maramat.scada.web.WebHmiDeployer;
+import cz.maramat.scada.web.WebHmiExporter;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import javax.swing.JTextField;
+import javax.swing.JPasswordField;
+import javax.swing.SwingWorker;
+import java.util.concurrent.ExecutionException;
 import cz.maramat.Main;
 import cz.maramat.scada.alarms.AlarmEngine;
 import cz.maramat.scada.config.UserConfig;
@@ -618,9 +627,17 @@ public class MaraviewWindow extends JFrame {
         tagsMenu.add(importTagsItem);
 
         JMenu commMenu = new JMenu("Communication");
+        projectOnlyControls.add(commMenu);
         JMenuItem connectServerItem = new JMenuItem("Connect to server...");
         connectServerItem.addActionListener(e -> onCommSettings());
         commMenu.add(connectServerItem);
+        commMenu.addSeparator();
+        JMenuItem exportHmiItem = new JMenuItem("Export Web HMI...");
+        exportHmiItem.addActionListener(e -> onExportWebHmi());
+        commMenu.add(exportHmiItem);
+        JMenuItem deployHmiItem = new JMenuItem("Deploy Web HMI to PLC...");
+        deployHmiItem.addActionListener(e -> onDeployWebHmi());
+        commMenu.add(deployHmiItem);
 
         JMenu simMenu = new JMenu("Simulation");
         simInternalItem = new JRadioButtonMenuItem("Internal Simulator", true);
@@ -1369,6 +1386,88 @@ public class MaraviewWindow extends JFrame {
                         + ":" + project.getCommSettings().getTcpPort() + ")");
             }
         }
+    }
+
+    private WebHmiExporter.Result buildWebHmi() {
+        if (project == null) return null;
+        try {
+            HmiSlotMap slots = HmiSlotMap.forMfl(project.getLinkedMflPath());
+            WebHmiExporter.Result result = WebHmiExporter.export(project, slots);
+            List<String> warnings = new ArrayList<>(result.warnings());
+            if (slots.isEmpty()) {
+                warnings.addFirst("No PLC slot map found. Link the .mfl project and upload it from Maraflow"
+                        + " (this writes <project>.mfl" + HmiSlotMap.FILE_SUFFIX + ").");
+            }
+            if (!warnings.isEmpty()) {
+                String shown = String.join("\n", warnings.subList(0, Math.min(12, warnings.size())));
+                if (warnings.size() > 12) shown += "\n... and " + (warnings.size() - 12) + " more";
+                if (JOptionPane.showConfirmDialog(this, shown + "\n\nContinue anyway?", "Web HMI Warnings",
+                        JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.OK_OPTION) {
+                    return null;
+                }
+            }
+            return result;
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this, "Failed to build Web HMI: " + ex.getMessage(),
+                    "Web HMI Error", JOptionPane.ERROR_MESSAGE);
+            return null;
+        }
+    }
+
+    private void onExportWebHmi() {
+        WebHmiExporter.Result result = buildWebHmi();
+        if (result == null) return;
+        JFileChooser fc = createFileChooser("Web HMI (*.html)", "html");
+        fc.setSelectedFile(new File(fc.getCurrentDirectory(), "hmi.html"));
+        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        File target = fc.getSelectedFile();
+        if (!target.getName().toLowerCase().endsWith(".html")) {
+            target = new File(target.getParentFile(), target.getName() + ".html");
+        }
+        try {
+            Files.writeString(target.toPath(), result.html());
+            Files.write(Path.of(target.getAbsolutePath() + ".gz"), result.gzip());
+            statusLabel.setText(" Exported " + target.getName() + " (" + result.gzip().length + " B compressed)");
+        } catch (IOException ex) {
+            JOptionPane.showMessageDialog(this, "Failed to export: " + ex.getMessage(),
+                    "Export Error", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void onDeployWebHmi() {
+        WebHmiExporter.Result result = buildWebHmi();
+        if (result == null) return;
+        JTextField hostField = new JTextField(project.getCommSettings().getHost(), 18);
+        JPasswordField pinField = new JPasswordField(18);
+        Object[] form = {"PLC address:", hostField, "PLC password / PIN:", pinField,
+                "Size: " + result.gzip().length + " B. The PLC VM pauses for 1-2 s while flash is erased."};
+        if (JOptionPane.showConfirmDialog(this, form, "Deploy Web HMI to PLC",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) {
+            return;
+        }
+        String host = hostField.getText().trim();
+        String pin = new String(pinField.getPassword());
+        statusLabel.setText(" Deploying Web HMI to " + host + "...");
+        new SwingWorker<Void, Void>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                WebHmiDeployer.deploy(host, 80, pin, result.gzip());
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    get();
+                    statusLabel.setText(" Web HMI deployed to http://" + host + "/");
+                } catch (InterruptedException | ExecutionException ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    statusLabel.setText(" Web HMI deploy failed");
+                    JOptionPane.showMessageDialog(MaraviewWindow.this, "Deploy failed: " + cause.getMessage(),
+                            "Deploy Error", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        }.execute();
     }
 
     private void onOpenPreferences() {

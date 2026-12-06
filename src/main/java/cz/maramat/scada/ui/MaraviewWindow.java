@@ -638,6 +638,13 @@ public class MaraviewWindow extends JFrame {
         JMenuItem deployHmiItem = new JMenuItem("Deploy Web HMI to PLC...");
         deployHmiItem.addActionListener(e -> onDeployWebHmi());
         commMenu.add(deployHmiItem);
+        JCheckBoxMenuItem enhancedItem = new JCheckBoxMenuItem("Enhanced display from hmicdn.maramat.cz",
+                WEB_HMI_PREFS.getBoolean(PREF_ENHANCED, false));
+        enhancedItem.setToolTipText("<html>The exported page downloads a signed, richer renderer from Maramat's server when<br>"
+                + "the operator's browser can reach it, and falls back to the built-in display otherwise.<br>"
+                + "Every page load then contacts that server.</html>");
+        enhancedItem.addActionListener(e -> WEB_HMI_PREFS.putBoolean(PREF_ENHANCED, enhancedItem.isSelected()));
+        commMenu.add(enhancedItem);
 
         JMenu simMenu = new JMenu("Simulation");
         simInternalItem = new JRadioButtonMenuItem("Internal Simulator", true);
@@ -1388,11 +1395,17 @@ public class MaraviewWindow extends JFrame {
         }
     }
 
+    private static final java.util.prefs.Preferences WEB_HMI_PREFS =
+            java.util.prefs.Preferences.userNodeForPackage(MaraviewWindow.class);
+    private static final String PREF_ENHANCED = "webHmiEnhanced";
+
     private WebHmiExporter.Result buildWebHmi() {
         if (project == null) return null;
         try {
             HmiSlotMap slots = HmiSlotMap.forMfl(project.getLinkedMflPath());
-            WebHmiExporter.Result result = WebHmiExporter.export(project, slots);
+            WebHmiExporter.Enhanced enhanced = WEB_HMI_PREFS.getBoolean(PREF_ENHANCED, false)
+                    ? WebHmiExporter.Enhanced.standard() : null;
+            WebHmiExporter.Result result = WebHmiExporter.export(project, slots, enhanced);
             List<String> warnings = new ArrayList<>(result.warnings());
             if (slots.isEmpty()) {
                 warnings.addFirst("No PLC slot map found. Link the .mfl project and upload it from Maraflow"

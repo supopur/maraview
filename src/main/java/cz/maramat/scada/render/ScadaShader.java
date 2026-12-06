@@ -188,6 +188,13 @@ public final class ScadaShader {
         g.setStroke(oldStroke);
     }
 
+    private static volatile boolean vectorNozzles;
+
+    /** When set, nozzles are drawn as vector shapes instead of cached bitmaps (used by the SVG exporter). */
+    public static void setVectorNozzles(boolean vector) {
+        vectorNozzles = vector;
+    }
+
     /**
      * Paints a physical connection nozzle + flange (for PIPE ports) or terminal pin (for electrical/control ports)
      * anchored flush at the symbol's local port coordinate (px, py) and extending inward toward the equipment body.
@@ -195,6 +202,10 @@ public final class ScadaShader {
     public static void paintPortNozzle(Graphics2D g, double px, double py, CardinalDirection outDir,
                                        int gPx, ConnectionType connType) {
         if (outDir == null || connType == null) return;
+        if (vectorNozzles) {
+            paintPortNozzleDirect(g, px, py, outDir, gPx, connType);
+            return;
+        }
         double stubLen = Math.max(10.0, gPx * 1.1);
         double flangeSpan = Math.max(6.0, gPx * 0.68) + 5.0;
         int pad = (int) Math.ceil(Math.max(stubLen, flangeSpan) + 4.0);

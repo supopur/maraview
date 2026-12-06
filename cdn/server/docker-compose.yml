@@ -1,0 +1,12 @@
+# Serves the signed enhanced-HMI bundles. Caddy (docker/caddy) terminates TLS for hmicdn.maramat.cz
+# and proxies to 127.0.0.1:8084.
+services:
+  hmicdn:
+    image: nginx:alpine
+    container_name: hmicdn
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8084:80"
+    volumes:
+      - ./www:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro

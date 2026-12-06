@@ -1,6 +1,9 @@
 body{margin:0;background:#D9DCE0;color:#2E3338;font:14px system-ui,sans-serif}
 header{display:flex;gap:12px;align-items:center;padding:6px 12px;border-bottom:1px solid #A7ADB4;flex-wrap:wrap}
 nav{display:flex;gap:4px;flex:1}
+select{font:inherit}
+.enhanced .sym{display:none}
+.widget .scale.end{text-anchor:end}
 button{font:inherit;background:#C9CDD2;border:1px solid #8B929A;border-radius:3px;padding:4px 12px;color:inherit}
 .tab.on{background:#F2F3F4}
 #banner{background:#F2C200;padding:6px 12px;font-weight:600}
@@ -15,14 +18,31 @@ main{padding:8px}
 .wire{fill:none;stroke:#4A5058;stroke-width:1.5}
 .pipe.flow,.wire.flow{stroke-dasharray:10 4;animation:flow .8s linear infinite}
 @keyframes flow{to{stroke-dashoffset:-14}}
-.deco{fill:none;stroke:#6B727A}
-.deco.filled{fill:#CDD1D5}
-.deco.on{fill:#F7F8F9;stroke:#2E3338;stroke-width:2.5}
+.ind{fill:var(--off)}
+.ind.on{fill:var(--on)}
+.widget{--on:#2ECC71}
+.box{fill:#C4C8CD;stroke:#4A5058;stroke-width:1.5}
+.box.input{fill:#F7F8F9}
+.active .box.lit{fill:var(--on)}
+.box.collar{fill:#F2C200}
+.cap{fill:#B71C1C;stroke:#4A5058;stroke-width:1.5}
+.active .cap{fill:#7F1010;stroke-width:3}
+.widget .value{text-anchor:middle;dominant-baseline:central;font-weight:700;pointer-events:none}
+.widget .value.end{text-anchor:end;dominant-baseline:auto;font-size:11px}
+.widget .cap~.value{fill:#fff}
+.knob{stroke:#2E3338;stroke-width:5;stroke-linecap:round}
+.bar{fill:#8F98A3}
+.trend{fill:none;stroke:#1F4E79;stroke-width:1.5;stroke-linejoin:round}
+.widget .scale{font-size:8px;fill:#6B727A}
+.nodata .box{stroke-dasharray:4 3}
+.warn .box{fill:#F29100}
+.fault .box{fill:#C62828;animation:blink 1s steps(1) infinite}
+.fault .box~.value{fill:#fff}
+.dark .label,.dark .readout{fill:#E6E8EA}
 text{fill:#2E3338;font-size:11px}
 .label,.inner,.readout{text-anchor:middle}
 .inner{dominant-baseline:middle;pointer-events:none}
 .readout{font-weight:700;font-size:12px}
-.free{dominant-baseline:middle}
 .level{fill:#8F98A3}
 .run .eq{fill:#F7F8F9;stroke-width:2.2}
 .warn .eq{fill:#F29100}
@@ -31,7 +51,7 @@ text{fill:#2E3338;font-size:11px}
 .fault .readout{fill:#B71C1C}
 @keyframes blink{50%{opacity:.4}}
 .ctl{cursor:pointer;touch-action:none}
-.ctl:hover .eq{stroke:#1F4E79;stroke-width:2.5}
+.ctl:hover .eq,.ctl:hover .box{stroke:#1F4E79;stroke-width:2.5}
 body.stale .sym,body.stale .pipe{opacity:.45}
 dialog{border:1px solid #4A5058;background:#E6E8EA;border-radius:4px}
 dialog div{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}

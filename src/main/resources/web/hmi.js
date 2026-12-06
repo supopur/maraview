@@ -79,7 +79,10 @@ let cycle = 0;
 async function poll() {
   try {
     if (cycle++ % 10 === 0 || !programOk) await checkProgram();
-    if (programOk) await readAll();
+    if (programOk) {
+      await readAll();
+      sample();
+    }
     online = true;
   } catch (e) {
     online = false;
@@ -90,6 +93,105 @@ async function poll() {
 }
 
 // ---- display ----------------------------------------------------------------------------------
+// Trend history lives only in this browser tab; the PLC just answers the normal live reads.
+const RANGES = [[1, '1 min'], [5, '5 min'], [15, '15 min'], [60, '1 h'], [240, '4 h'], [480, '8 h']];
+const KEEP_MS = RANGES.at(-1)[0] * 60000;   // everything is kept, so a longer range shows past data
+const GAP_MS = 5000;                        // longer silence breaks the line
+const TREND_COLUMNS = 150;
+const history = {};                 // widget id -> [time ms, value]
+const trends = HMI.bind.filter(b => b.k === 'w' && b.w === 'TrendChart')
+    .filter((b, i, all) => all.findIndex(o => o.t === b.t) === i);   // one history per tag
+const trendBinds = HMI.bind.filter(b => b.k === 'w' && b.w === 'TrendChart');
+let rangeMin = 1;
+
+function sample() {
+  const now = Date.now();
+  for (const b of trends) {
+    if (!b.t) continue;
+    const h = history[b.t] ??= [];
+    h.push([now, values[HMI.tags[b.t].s]]);
+    if (h[0][0] < now - KEEP_MS - 60000) {     // trim once a minute, not on every sample
+      h.splice(0, h.findIndex(p => p[0] >= now - KEEP_MS));
+    }
+  }
+}
+
+// One column keeps its lowest and highest sample, so short spikes survive long ranges.
+function trendPath(b) {
+  const h = history[b.t] || [], span = rangeMin * 60000, start = Date.now() - span;
+  const y = v => b.height - 4 - ratio(b, v) * (b.height - 8);
+  const step = (b.width - 8) / TREND_COLUMNS;
+  let d = '', column = null, low, high, last, previous = -Infinity;
+  const flush = () => {
+    if (column === null) return;
+    const x = 4 + column * step;
+    d += `${d && !d.endsWith(' ') ? 'L' : 'M'}${x},${y(low)}L${x},${y(high)}L${x},${y(last)}`;
+    column = null;
+  };
+  let first = h.length;
+  while (first > 0 && h[first - 1][0] >= start) first--;
+  for (let i = first; i < h.length; i++) {
+    const [t, v] = h[i], c = Math.min(TREND_COLUMNS, Math.floor((t - start) / span * TREND_COLUMNS));
+    const gap = t - previous > GAP_MS;
+    if (gap || c !== column) flush();
+    if (gap && d) d += ' ';
+    if (column === null) { column = c; low = high = v; }
+    low = Math.min(low, v);
+    high = Math.max(high, v);
+    last = v;
+    previous = t;
+  }
+  flush();
+  return d;
+}
+
+function setupRange() {
+  if (!trendBinds.length) return;
+  const select = $('range');
+  select.append(...RANGES.map(([minutes, label]) => new Option(label, minutes)));
+  try {
+    const saved = Number(localStorage.getItem('hmi.trendMin'));
+    if (RANGES.some(r => r[0] === saved)) rangeMin = saved;
+  } catch (e) { /* storage blocked: keep the default */ }
+  select.value = rangeMin;
+  select.addEventListener('change', () => {
+    rangeMin = Number(select.value);
+    try { localStorage.setItem('hmi.trendMin', rangeMin); } catch (e) { }
+    render();
+  });
+  $('rangeBox').hidden = false;
+}
+
+// Position of v within the widget's range, 0..1.
+const ratio = (b, v) => v === undefined || b.max <= b.min ? 0 : Math.min(1, Math.max(0, (v - b.min) / (b.max - b.min)));
+
+function widget(el, b) {
+  const v = val(b.t), text = $(b.id + 't');
+  el.classList.toggle('active', !!v);
+  el.classList.toggle('nodata', v === undefined);
+  const show = s => { if (text) text.textContent = v === undefined ? '---' : s; };
+  if (b.w === 'PushButton') {
+    show(v ? 'ON' : 'OFF');
+  } else if (b.w === 'EStopMushroom') {
+    show(v ? 'STOP' : '');
+  } else if (b.w === 'SelectorSwitch') {
+    const bool = b.t && HMI.tags[b.t].s >> 14 === 0;
+    const pos = v === undefined ? 0 : bool ? (v ? 1 : -1) : Math.min(2, Math.max(0, Math.round(v))) - 1;
+    $(b.id + 'k').setAttribute('transform', `rotate(${v === undefined ? 0 : pos * 45} ${b.width / 2} ${b.height / 2})`);
+    show(bool ? (v ? 'ON' : 'OFF') : String(Math.round(v)));
+  } else {
+    show(v === undefined ? '' : format(b.t));
+    if (b.w === 'BarGraph') {
+      const height = ratio(b, v) * Math.max(0, b.height - 6);
+      $(b.id + 'l').setAttribute('y', b.height - 3 - height);
+      $(b.id + 'l').setAttribute('height', height);
+    } else if (b.w === 'TrendChart') {
+      $(b.id + 'l').setAttribute('d', trendPath(b));
+      $(b.id + 'r').textContent = RANGES.find(r => r[0] === rangeMin)[1];
+    }
+  }
+}
+
 const live = () => online && programOk;
 const val = name => name && live() ? values[HMI.tags[name].s] : undefined;
 const on = name => !!val(name);
@@ -109,7 +211,7 @@ function format(name) {
   return t.u ? text + ' ' + t.u : text;
 }
 
-function render() {
+let render = function () {
   document.body.classList.toggle('stale', !live());
   $('conn').textContent = online ? 'online' : 'offline';
   const msg = !online ? 'No communication with the PLC.'
@@ -133,6 +235,8 @@ function render() {
       const height = f * Math.max(0, b.h - 4);
       el.setAttribute('y', b.h - 2 - height);
       el.setAttribute('height', height);
+    } else if (b.k === 'w') {
+      widget(el, b);
     } else if (b.k === 'ind') {
       el.classList.toggle('on', on(b.t));
     } else if (b.k === 'flow') {
@@ -146,7 +250,7 @@ function render() {
     d.textContent = a.msg;
     return d;
   }));
-}
+};
 
 // ---- operator actions -------------------------------------------------------------------------
 function ask(text, type, initial) {
@@ -196,41 +300,46 @@ async function write(name, value) {
   }
 }
 
+// Operator action shared by the built-in symbols and an enhanced renderer: asks for the PIN, confirms, writes.
+async function operate(action, tag, name) {
+  const cur = val(tag);
+  if (cur === undefined || !(await unlock())) return;
+  let next;
+  if (action === 'set') {
+    const text = await ask('Setpoint for ' + name, 'text', cur);
+    if (text == null || text.trim() === '') return;
+    next = Number(text.replace(',', '.'));
+    if (!Number.isFinite(next)) return;
+  } else {
+    next = action === 'selector' && HMI.tags[tag].s >> 14 !== 0 ? (Math.round(cur) + 1) % 3 : cur ? 0 : 1;
+    if (await ask(name + ': change ' + tag + ' to ' + next + '?') == null) return;
+  }
+  await write(tag, next);
+}
+
+// Momentary button: attach() wires pointer events on any element; the first press only unlocks.
+function momentary(el, tag) {
+  let held = false;
+  const release = () => { if (held) { held = false; write(tag, 0); } };
+  el.addEventListener('pointerdown', async e => {
+    if (!live()) return;
+    // The first press only unlocks: the release would be lost while the dialog is open.
+    if (pin == null || Date.now() - pinUsed >= PIN_IDLE_MS) { await unlock(); return; }
+    el.setPointerCapture(e.pointerId);
+    held = true;
+    write(tag, 1);
+  });
+  el.addEventListener('pointerup', release);
+  el.addEventListener('pointercancel', release);
+  el.addEventListener('lostpointercapture', release);
+  addEventListener('blur', release);
+}
+
 for (const b of HMI.bind.filter(x => x.k === 'ctl')) {
   const el = $(b.id);
   el.classList.add('ctl');
-  if (b.a === 'momentary') {
-    let held = false;
-    const release = () => { if (held) { held = false; write(b.t, 0); } };
-    el.addEventListener('pointerdown', async e => {
-      if (!live()) return;
-      // The first press only unlocks: the release would be lost while the dialog is open.
-      if (pin == null || Date.now() - pinUsed >= PIN_IDLE_MS) { await unlock(); return; }
-      el.setPointerCapture(e.pointerId);
-      held = true;
-      write(b.t, 1);
-    });
-    el.addEventListener('pointerup', release);
-    el.addEventListener('pointercancel', release);
-    el.addEventListener('lostpointercapture', release);
-    addEventListener('blur', release);
-    continue;
-  }
-  el.addEventListener('click', async () => {
-    const cur = val(b.t);
-    if (cur === undefined || !(await unlock())) return;
-    let next;
-    if (b.a === 'set') {
-      const text = await ask('Setpoint for ' + b.name, 'text', cur);
-      if (text == null || text.trim() === '') return;
-      next = Number(text.replace(',', '.'));
-      if (!Number.isFinite(next)) return;
-    } else {
-      next = b.a === 'selector' && HMI.tags[b.t].s >> 14 !== 0 ? (Math.round(cur) + 1) % 3 : cur ? 0 : 1;
-      if (await ask(b.name + ': change ' + b.t + ' to ' + next + '?') == null) return;
-    }
-    await write(b.t, next);
-  });
+  if (b.a === 'momentary') momentary(el, b.t);
+  else el.addEventListener('click', () => operate(b.a, b.t, b.name));
 }
 
 // ---- screens ----------------------------------------------------------------------------------
@@ -239,6 +348,53 @@ function show(i) {
 }
 for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => show(t.dataset.screen));
 show('0');
+setupRange();
 render();
 poll();
+if (HMI.enhanced) enhance();
+
+// ---- enhanced renderer ------------------------------------------------------------------------
+// A richer renderer is downloaded from the company server. It is only used when the server answers,
+// the bundle carries a valid signature from the key baked into this page, and it starts without
+// errors. In every other case the built-in drawing above simply stays.
+const listeners = [];
+const host = {
+  api: 1, model: HMI.model, tags: HMI.tags, root: document.querySelector('main'),
+  cdn: HMI.enhanced.url, sha256: HMI_VERIFY.sha256, hex: HMI_VERIFY.hex,
+  live, val, on, format, severity, operate, momentary,
+  rangeMinutes: () => rangeMin,
+  history: tag => history[tag] || [],
+  onUpdate: fn => { listeners.push(fn); },
+};
+const baseRender = render;
+render = () => { baseRender(); for (const fn of listeners) { try { fn(); } catch (e) { console.error(e); } } };
+
+async function enhance() {
+  const E = HMI.enhanced;
+  try {
+    const manifest = await (await fetch(E.url + '/manifest.json', {cache: 'no-cache', signal: AbortSignal.timeout(4000)})).json();
+    if (!/^\d+\.\d+\.\d+$/.test(manifest.version) || !/^[\w.-]+\.js$/.test(manifest.bundle) || manifest.api > host.api) return;
+    const res = await fetch(E.url + '/' + manifest.bundle, {signal: AbortSignal.timeout(15000)});
+    if (!res.ok) return;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!HMI_VERIFY.verifyBundle(bytes, manifest.version, manifest.sig, E.key)) {
+      console.warn('Enhanced HMI rejected: bad signature');
+      return;
+    }
+    const factory = new Function('HOST', new TextDecoder().decode(bytes));
+    document.body.classList.add('enhanced');
+    try {
+      factory(host);
+      render();
+      $('conn').title = 'Enhanced display ' + manifest.version;
+    } catch (e) {
+      console.error('Enhanced HMI failed to start', e);
+      document.body.classList.remove('enhanced');
+      for (const el of document.querySelectorAll('.enh')) el.remove();
+      listeners.length = 0;
+    }
+  } catch (e) {
+    // Offline, blocked or malformed: stay on the built-in display.
+  }
+}
 })();

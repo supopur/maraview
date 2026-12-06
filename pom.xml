@@ -26,6 +26,19 @@
             <version>5.10.2</version>
             <scope>test</scope>
         </dependency>
+        <!-- Java2D -> SVG, used only by the CDN symbol-library exporter (src/test), never shipped -->
+        <dependency>
+            <groupId>org.apache.xmlgraphics</groupId>
+            <artifactId>batik-svggen</artifactId>
+            <version>1.17</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.xmlgraphics</groupId>
+            <artifactId>batik-dom</artifactId>
+            <version>1.17</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

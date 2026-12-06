@@ -1,6 +1,7 @@
 package cz.maramat.scada.web;
 
 import cz.maramat.scada.model.DataType;
+import cz.maramat.scada.model.ScadaGraphicElement;
 import cz.maramat.scada.model.ScadaProject;
 import cz.maramat.scada.model.ScadaScreen;
 import cz.maramat.scada.model.ScadaSymbolInstance;
@@ -64,5 +65,51 @@ class WebHmiExporterTest {
         assertFalse(r.html().contains("</script><b>"));
         assertTrue(r.html().contains("\"a\": \"toggle\"") || r.html().contains("\"a\":\"toggle\""));
         assertTrue(r.warnings().stream().anyMatch(w -> w.contains("Nowhere")));
+    }
+
+    @Test
+    void exportsOperatorWidgetsAndShapeColours() throws Exception {
+        ScadaProject project = new ScadaProject();
+        ScadaScreen screen = new ScadaScreen();
+        project.getScreens().clear();
+        project.getScreens().add(screen);
+        project.putTag(new ScadaTag("Pump.Y", DataType.BOOL, TagSourceType.MFL_LINK));
+        ScadaSymbolInstance lamp = new ScadaSymbolInstance("PilotLamp", "Lamp", 2, 2, 4, 4);
+        lamp.getTagBindings().put("RunTag", "Pump.Y");
+        screen.getSymbols().add(lamp);
+        screen.getSymbols().add(new ScadaSymbolInstance("NumericReadout", "Empty", 8, 2, 8, 4));
+        ScadaGraphicElement box = new ScadaGraphicElement(ScadaGraphicElement.Kind.RECTANGLE, 2, 10, 6, 4);
+        box.setFilled(true);
+        box.setFillColor(new java.awt.Color(0x123456));
+        screen.getGraphics().add(box);
+
+        WebHmiExporter.Result r = WebHmiExporter.export(project, slots());
+
+        assertTrue(r.html().contains("class=\"box lit\""));
+        assertTrue(r.html().contains("fill:#123456"));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("'Empty' has no tag")));
+    }
+
+    @Test
+    void enhancedExportCarriesModelAndKeyOnlyWhenRequested() throws Exception {
+        ScadaProject project = new ScadaProject();
+        ScadaScreen screen = new ScadaScreen();
+        project.getScreens().clear();
+        project.getScreens().add(screen);
+        project.putTag(new ScadaTag("Pump.Y", DataType.BOOL, TagSourceType.MFL_LINK));
+        ScadaSymbolInstance pump = new ScadaSymbolInstance("CentrifugalPump", "P1", 4, 4, 6, 6);
+        pump.getTagBindings().put("RunTag", "Pump.Y");
+        screen.getSymbols().add(pump);
+
+        String plain = WebHmiExporter.export(project, slots()).html();
+        String rich = WebHmiExporter.export(project, slots(), WebHmiExporter.Enhanced.standard()).html();
+
+        assertFalse(plain.contains("\"enhanced\""));
+        assertFalse(plain.contains(WebHmiExporter.Enhanced.DEFAULT_URL));
+        assertFalse(plain.contains("const HMI_VERIFY"));
+        assertTrue(rich.contains("\"enhanced\""));
+        assertTrue(rich.contains(WebHmiExporter.Enhanced.DEFAULT_URL));
+        assertTrue(rich.contains("\"type\": \"CentrifugalPump\"") || rich.contains("\"type\":\"CentrifugalPump\""));
+        assertTrue(rich.contains("const HMI_VERIFY"));
     }
 }

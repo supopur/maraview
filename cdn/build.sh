@@ -10,6 +10,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 out="$here/dist/v1"
 mkdir -p "$out"
 [ -d "$here/build/symlib" ] || { echo "no symbol library: run ./build-symbols.sh first" >&2; exit 1; }
+rm -rf "$out/symbols"
 index="$(node "$here/tools/pack-symbols.mjs" "$here/build/symlib" "$out/symbols")"
 node --check "$here/src/enhanced.js"
 INDEX="$index" node -e '

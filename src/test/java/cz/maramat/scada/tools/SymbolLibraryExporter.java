@@ -12,7 +12,9 @@ import cz.maramat.scada.tags.RuntimeTagProvider;
 import cz.maramat.scada.tags.ScadaTag;
 import cz.maramat.scada.tags.TagSourceType;
 import org.apache.batik.dom.GenericDOMImplementation;
+import org.apache.batik.svggen.DefaultExtensionHandler;
 import org.apache.batik.svggen.SVGGeneratorContext;
+import org.apache.batik.svggen.SVGPaintDescriptor;
 import org.apache.batik.svggen.SVGGraphics2D;
 import org.w3c.dom.Document;
 
@@ -20,6 +22,11 @@ import java.awt.Dimension;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Image;
+import java.awt.LinearGradientPaint;
+import java.awt.RadialGradientPaint;
+import java.awt.MultipleGradientPaint;
+import java.awt.Paint;
+import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.awt.image.ImageObserver;
 import java.io.IOException;
@@ -83,6 +90,55 @@ public final class SymbolLibraryExporter {
             this.w = w;
             this.h = h;
             this.painter = painter;
+        }
+    }
+
+    /** Batik only knows two-colour gradients; the renderers use multi-stop linear and radial ones. */
+    private static final class GradientHandler extends DefaultExtensionHandler {
+        @Override
+        public SVGPaintDescriptor handlePaint(Paint paint, SVGGeneratorContext gc) {
+            if (!(paint instanceof MultipleGradientPaint mg)) return super.handlePaint(paint, gc);
+            Document d = gc.getDOMFactory();
+            String ns = "http://www.w3.org/2000/svg";
+            org.w3c.dom.Element e;
+            if (mg instanceof LinearGradientPaint lg) {
+                e = d.createElementNS(ns, "linearGradient");
+                e.setAttributeNS(null, "x1", String.valueOf(lg.getStartPoint().getX()));
+                e.setAttributeNS(null, "y1", String.valueOf(lg.getStartPoint().getY()));
+                e.setAttributeNS(null, "x2", String.valueOf(lg.getEndPoint().getX()));
+                e.setAttributeNS(null, "y2", String.valueOf(lg.getEndPoint().getY()));
+            } else if (mg instanceof RadialGradientPaint rg) {
+                e = d.createElementNS(ns, "radialGradient");
+                e.setAttributeNS(null, "cx", String.valueOf(rg.getCenterPoint().getX()));
+                e.setAttributeNS(null, "cy", String.valueOf(rg.getCenterPoint().getY()));
+                e.setAttributeNS(null, "r", String.valueOf(rg.getRadius()));
+                e.setAttributeNS(null, "fx", String.valueOf(rg.getFocusPoint().getX()));
+                e.setAttributeNS(null, "fy", String.valueOf(rg.getFocusPoint().getY()));
+            } else {
+                return super.handlePaint(paint, gc);
+            }
+            e.setAttributeNS(null, "gradientUnits", "userSpaceOnUse");
+            java.awt.geom.AffineTransform t = mg.getTransform();
+            if (!t.isIdentity()) {
+                double[] m = new double[6];
+                t.getMatrix(m);
+                e.setAttributeNS(null, "gradientTransform",
+                        "matrix(" + m[0] + " " + m[1] + " " + m[2] + " " + m[3] + " " + m[4] + " " + m[5] + ")");
+            }
+            if (mg.getCycleMethod() == MultipleGradientPaint.CycleMethod.REFLECT) e.setAttributeNS(null, "spreadMethod", "reflect");
+            if (mg.getCycleMethod() == MultipleGradientPaint.CycleMethod.REPEAT) e.setAttributeNS(null, "spreadMethod", "repeat");
+            float[] f = mg.getFractions();
+            Color[] c = mg.getColors();
+            for (int i = 0; i < f.length; i++) {
+                org.w3c.dom.Element stop = d.createElementNS(ns, "stop");
+                stop.setAttributeNS(null, "offset", String.valueOf(f[i]));
+                stop.setAttributeNS(null, "stop-color", "rgb(" + c[i].getRed() + "," + c[i].getGreen() + "," + c[i].getBlue() + ")");
+                if (c[i].getAlpha() < 255) stop.setAttributeNS(null, "stop-opacity", String.valueOf(c[i].getAlpha() / 255.0));
+                e.appendChild(stop);
+            }
+            String id = gc.getIDGenerator().generateID("grad");
+            e.setAttributeNS(null, "id", id);
+            return new SVGPaintDescriptor("url(#" + id + ")", "1", e);
         }
     }
 
@@ -164,7 +220,9 @@ public final class SymbolLibraryExporter {
         int h = sym.getGridH() * GPX;
         Document doc = GenericDOMImplementation.getDOMImplementation()
                 .createDocument("http://www.w3.org/2000/svg", "svg", null);
-        Recorder g = new Recorder(SVGGeneratorContext.createDefault(doc));
+        SVGGeneratorContext gctx = SVGGeneratorContext.createDefault(doc);
+        gctx.setExtensionHandler(new GradientHandler());
+        Recorder g = new Recorder(gctx);
         g.setSVGCanvasSize(new Dimension(w, h));
         new EquipmentSymbolRenderer().paintSymbol(g, sym, GPX, project, tags, new VectorCache(), timeMs, false);
         org.w3c.dom.Element root = g.getRoot();

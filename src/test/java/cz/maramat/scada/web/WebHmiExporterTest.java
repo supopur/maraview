@@ -112,4 +112,104 @@ class WebHmiExporterTest {
         assertTrue(rich.contains("\"type\": \"CentrifugalPump\"") || rich.contains("\"type\":\"CentrifugalPump\""));
         assertTrue(rich.contains("const HMI_VERIFY"));
     }
+
+    private static ScadaProject widgetProject(ScadaSymbolInstance... widgets) {
+        ScadaProject project = new ScadaProject();
+        ScadaScreen screen = new ScadaScreen();
+        project.getScreens().clear();
+        project.getScreens().add(screen);
+        project.putTag(new ScadaTag("Pump.Y", DataType.BOOL, TagSourceType.MFL_LINK));
+        ScadaTag level = new ScadaTag("Main.level", DataType.FLOAT, TagSourceType.MFL_LINK);
+        level.setEngineeringUnits("m");
+        project.putTag(level);
+        for (ScadaSymbolInstance w : widgets) screen.getSymbols().add(w);
+        return project;
+    }
+
+    @Test
+    void textLabelCompilesTemplateAndTags() throws Exception {
+        ScadaSymbolInstance label = new ScadaSymbolInstance("TextLabel", "Info", 2, 2, 16, 3);
+        label.setProperty("Template", "Level %s of {{ Pump.Y }} / {{Main.level | 1, unit}}");
+        label.getTagBindings().put("ValueTag", "Main.level");
+        label.setProperty("TextColor", "#FF8800");
+
+        WebHmiExporter.Result r = WebHmiExporter.export(widgetProject(label), slots());
+
+        assertTrue(r.html().contains("--tx:#ff8800"));
+        assertTrue(r.html().contains("\"TextLabel\""));
+        assertTrue(r.html().contains("Level "));
+        assertTrue(r.html().contains("\"Pump.Y\""));
+        assertTrue(r.html().contains("class=\"widget wg nodata\""), "new widgets are drawn by the page itself");
+        assertTrue(r.warnings().isEmpty(), r.warnings().toString());
+    }
+
+    @Test
+    void textLabelWithoutOwnTagDoesNotWarn() throws Exception {
+        ScadaSymbolInstance label = new ScadaSymbolInstance("TextLabel", "Info", 2, 2, 16, 3);
+        label.setProperty("Template", "Pump is {{ Pump.Y }}");
+        WebHmiExporter.Result r = WebHmiExporter.export(widgetProject(label), slots());
+        assertTrue(r.warnings().isEmpty(), r.warnings().toString());
+    }
+
+    @Test
+    void restyledClassicWidgetStaysOutOfEnhancedModel() throws Exception {
+        ScadaSymbolInstance plain = new ScadaSymbolInstance("NumericReadout", "Plain", 2, 2, 8, 4);
+        plain.getTagBindings().put("ValueTag", "Main.level");
+        ScadaSymbolInstance styled = new ScadaSymbolInstance("NumericReadout", "Styled", 12, 2, 8, 4);
+        styled.getTagBindings().put("ValueTag", "Main.level");
+        styled.setProperty("BackColor", "#001122");
+        styled.setProperty("Decimals", "2");
+
+        String html = WebHmiExporter.export(widgetProject(plain, styled), slots(), WebHmiExporter.Enhanced.standard()).html();
+
+        assertTrue(html.contains("--bg:#001122"));
+        assertTrue(html.contains("\"dec\": 2") || html.contains("\"dec\":2"));
+        assertTrue(html.contains("\"name\": \"Plain\"") || html.contains("\"name\":\"Plain\""));
+        assertFalse(html.contains("\"name\": \"Styled\"") || html.contains("\"name\":\"Styled\""));
+        assertTrue(html.contains("widget wg"));
+        assertTrue(html.contains("sym widget"));
+    }
+
+    @Test
+    void sliderAndToggleAreOperable() throws Exception {
+        ScadaSymbolInstance slider = new ScadaSymbolInstance("Slider", "SP", 2, 2, 14, 4);
+        slider.getTagBindings().put("ValueTag", "Main.level");
+        slider.setProperty("Min", "10");
+        slider.setProperty("Max", "50");
+        slider.setProperty("Step", "5");
+        ScadaSymbolInstance toggle = new ScadaSymbolInstance("ToggleSwitch", "Run", 2, 8, 6, 3);
+        toggle.getTagBindings().put("ValueTag", "Pump.Y");
+        ScadaSymbolInstance setpoint = new ScadaSymbolInstance("NumericSetpoint", "Limit", 2, 14, 6, 3);
+        setpoint.getTagBindings().put("ValueTag", "Main.level");
+        setpoint.setProperty("Clamp", "true");
+
+        String html = WebHmiExporter.export(widgetProject(slider, toggle, setpoint), slots()).html();
+
+        assertTrue(html.contains("\"a\": \"slider\"") || html.contains("\"a\":\"slider\""));
+        assertTrue(html.contains("\"step\": 5") || html.contains("\"step\":5"));
+        assertTrue(html.contains("\"a\": \"toggle\"") || html.contains("\"a\":\"toggle\""));
+        assertTrue(html.contains("\"a\": \"set\"") || html.contains("\"a\":\"set\""));
+    }
+
+    @Test
+    void stateIndicatorExportsStates() throws Exception {
+        ScadaSymbolInstance state = new ScadaSymbolInstance("StateIndicator", "Mode", 2, 2, 10, 3);
+        state.getTagBindings().put("ValueTag", "Pump.Y");
+        state.setProperty("States", "0=Idle:#336699;1=Busy:#ff0000");
+        String html = WebHmiExporter.export(widgetProject(state), slots()).html();
+        assertTrue(html.contains("Idle"));
+        assertTrue(html.contains("#ff0000"));
+    }
+
+    @Test
+    void textLabelWithSeveralPositionalValues() throws Exception {
+        ScadaSymbolInstance label = new ScadaSymbolInstance("TextLabel", "Info", 2, 2, 20, 3);
+        label.setProperty("Template", "Pump %d level %f1 and %f0");
+        label.getTagBindings().put("ValueTag", "Pump.Y");
+        label.getTagBindings().put("Value2Tag", "Main.level");
+        WebHmiExporter.Result r = WebHmiExporter.export(widgetProject(label), slots());
+        assertTrue(r.html().contains("\"Main.level\""));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("placeholder 3")), r.warnings().toString());
+        assertEquals(1, r.warnings().size(), r.warnings().toString());
+    }
 }

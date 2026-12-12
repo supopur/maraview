@@ -12,6 +12,7 @@ import cz.maramat.scada.model.ScadaProject;
 import cz.maramat.scada.model.ScadaScreen;
 import cz.maramat.scada.model.ScadaSymbolInstance;
 import cz.maramat.scada.model.SymbolCatalog;
+import cz.maramat.scada.model.WidgetStyle;
 import cz.maramat.scada.render.GraphicElementRenderer;
 import cz.maramat.scada.render.PipeRenderer;
 import cz.maramat.scada.render.SymbolLayerCache;
@@ -118,6 +119,8 @@ public class ScadaCanvas extends JComponent implements Scrollable {
     private SimState simState = SimState.STOPPED;
     private boolean operatorMode = false;
     private ScadaSymbolInstance activeMomentarySymbol;
+    /** Slider being dragged in operator mode. */
+    private ScadaSymbolInstance activeSlider;
     private boolean showFlowAnimation = true;
     private int zoomIndex = 3; // 100% -> 10px
     private int canvasGridWidth = DEFAULT_CANVAS_GRID_W;
@@ -534,6 +537,7 @@ public class ScadaCanvas extends JComponent implements Scrollable {
     public void setOperatorMode(boolean operatorMode) {
         if (!operatorMode) {
             releaseActiveMomentary();
+            activeSlider = null;
         }
         this.operatorMode = operatorMode;
         if (operatorMode) {
@@ -1419,7 +1423,7 @@ public class ScadaCanvas extends JComponent implements Scrollable {
                         int gPx = getGridSizePx();
                         ScadaSymbolInstance hit = hitTestSymbol(e.getX() / (double) gPx, e.getY() / (double) gPx);
                         if (hit != null) {
-                            handleOperatorPress(hit);
+                            handleOperatorPress(hit, e.getX(), e.getY());
                         }
                     }
                     return;
@@ -1594,7 +1598,7 @@ public class ScadaCanvas extends JComponent implements Scrollable {
                     notifySelectionChanged();
                     if (simState == SimState.RUNNING && toolMode == ToolMode.CURSOR && !e.isShiftDown()
                             && isOperatorInteractive(symHit.getSymbolType())) {
-                        handleOperatorPress(symHit);
+                        handleOperatorPress(symHit, e.getX(), e.getY());
                     }
                     draggingSymbols = true;
                     dragStartGridX = Math.round((float) gx);
@@ -1659,6 +1663,9 @@ public class ScadaCanvas extends JComponent implements Scrollable {
                     return;
                 }
                 if (operatorMode) {
+                    if (activeSlider != null) {
+                        updateSlider(activeSlider, e.getX(), e.getY());
+                    }
                     return;
                 }
                 if (screen == null) return;
@@ -1897,6 +1904,7 @@ public class ScadaCanvas extends JComponent implements Scrollable {
                 if (operatorMode) {
                     if (SwingUtilities.isLeftMouseButton(e)) {
                         releaseActiveMomentary();
+                        activeSlider = null;
                     }
                     return;
                 }
@@ -2766,6 +2774,41 @@ public class ScadaCanvas extends JComponent implements Scrollable {
     }
 
     private void handleOperatorPress(ScadaSymbolInstance sym) {
+        handleOperatorPress(sym, -1, -1);
+    }
+
+    /** Sets a slider from a mouse position (canvas pixels) by projecting it onto the slider's track. */
+    private void updateSlider(ScadaSymbolInstance sym, int px, int py) {
+        if (sym == null || px < 0) return;
+        int gPx = getGridSizePx();
+        double[] geo = WidgetStyle.sliderGeometry(sym.getGridW() * (double) gPx, sym.getGridH() * (double) gPx,
+                !WidgetStyle.vertical(sym), gPx / 10.0);
+        double dx = geo[2] - geo[0];
+        double dy = geo[3] - geo[1];
+        double len2 = dx * dx + dy * dy;
+        if (len2 < 1.0) return;
+        double lx = px - sym.getGridX() * (double) gPx;
+        double ly = py - sym.getGridY() * (double) gPx;
+        double f = Math.max(0.0, Math.min(1.0, ((lx - geo[0]) * dx + (ly - geo[1]) * dy) / len2));
+        double min = WidgetStyle.number(sym, "Min", WidgetStyle.number(sym, "rangeMin", 0.0));
+        double max = WidgetStyle.number(sym, "Max", WidgetStyle.number(sym, "rangeMax", 100.0));
+        if (max <= min) max = min + 100.0;
+        double v = min + f * (max - min);
+        double step = WidgetStyle.number(sym, WidgetStyle.STEP, 0.0);
+        if (step > 0.0) {
+            v = Math.max(min, Math.min(max, min + Math.round((v - min) / step) * step));
+        }
+        String tag = resolveWriteTag(sym);
+        if (tag != null && !tag.isBlank() && project != null && tagProvider != null) {
+            tagProvider.writeTag(project, tag, v);
+        } else {
+            sym.setProperty("DefaultValue", Double.toString(v));
+            markDirty();
+        }
+        repaint();
+    }
+
+    private void handleOperatorPress(ScadaSymbolInstance sym, int px, int py) {
         if (sym == null) return;
         String type = sym.getSymbolType();
         String targetTag = resolveWriteTag(sym);
@@ -2774,6 +2817,16 @@ public class ScadaCanvas extends JComponent implements Scrollable {
         if (!hasTag) {
             // Tagless interactive simulation toggle via symbol properties
             switch (type) {
+                case "ToggleSwitch" -> {
+                    boolean on = WidgetStyle.number(sym, "DefaultValue", 0.0) != 0.0;
+                    sym.setProperty("DefaultValue", on ? "0" : "1");
+                    markDirty();
+                    repaint();
+                }
+                case "Slider" -> {
+                    activeSlider = sym;
+                    updateSlider(sym, px, py);
+                }
                 case "PushButton", "EStopMushroom", "SelectorSwitch" -> {
                     boolean pressed = Boolean.parseBoolean(sym.getProperties().getOrDefault("Pressed", "false"));
                     sym.setProperty("Pressed", String.valueOf(!pressed));
@@ -2823,9 +2876,13 @@ public class ScadaCanvas extends JComponent implements Scrollable {
                 repaint();
             }
             case "SolenoidValve", "HandValve", "BallValve", "GateValve", "GlobeValve", "ButterflyValve", "ZoneValve",
-                 "CircuitBreaker", "Contactor" -> {
+                 "CircuitBreaker", "Contactor", "ToggleSwitch" -> {
                 tagProvider.writeTag(project, targetTag, (cur != 0.0) ? 0.0 : 1.0);
                 repaint();
+            }
+            case "Slider" -> {
+                activeSlider = sym;
+                updateSlider(sym, px, py);
             }
             case "SelectorSwitch" -> {
                 cz.maramat.scada.tags.ScadaTag targetScadaTag = project.getTag(targetTag);
@@ -2843,8 +2900,16 @@ public class ScadaCanvas extends JComponent implements Scrollable {
                         Double.toString(cur));
                 if (input != null && !input.isBlank()) {
                     try {
-                        tagProvider.writeTag(project, targetTag, Double.parseDouble(input.trim()));
-                        repaint();
+                        double next = Double.parseDouble(input.trim().replace(',', '.'));
+                        double lo = WidgetStyle.number(sym, "Min", WidgetStyle.number(sym, "rangeMin", 0.0));
+                        double hi = WidgetStyle.number(sym, "Max", WidgetStyle.number(sym, "rangeMax", 100.0));
+                        if (WidgetStyle.flag(sym, WidgetStyle.CLAMP, false) && (next < lo || next > hi)) {
+                            JOptionPane.showMessageDialog(this, "Value must be between " + lo + " and " + hi + ".",
+                                    "Setpoint out of range", JOptionPane.WARNING_MESSAGE);
+                        } else {
+                            tagProvider.writeTag(project, targetTag, next);
+                            repaint();
+                        }
                     } catch (NumberFormatException ignored) {
                     }
                 }
@@ -2889,7 +2954,7 @@ public class ScadaCanvas extends JComponent implements Scrollable {
             case "PushButton", "SelectorSwitch", "EStopMushroom",
                  "SolenoidValve", "HandValve", "BallValve", "GateValve", "GlobeValve",
                  "ButterflyValve", "NeedleValve", "PlugValve", "DiaphragmValve", "ZoneValve", "Damper",
-                 "CircuitBreaker", "Contactor", "NumericSetpoint" -> true;
+                 "CircuitBreaker", "Contactor", "NumericSetpoint", "ToggleSwitch", "Slider" -> true;
             default -> false;
         };
     }

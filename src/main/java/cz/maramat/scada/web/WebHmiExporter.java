@@ -9,6 +9,8 @@ import cz.maramat.scada.model.ScadaPipe;
 import cz.maramat.scada.model.ScadaProject;
 import cz.maramat.scada.model.ScadaScreen;
 import cz.maramat.scada.model.ScadaSymbolInstance;
+import cz.maramat.scada.model.TextTemplate;
+import cz.maramat.scada.model.WidgetStyle;
 import cz.maramat.scada.tags.AlarmConfig;
 import cz.maramat.scada.tags.ScadaTag;
 
@@ -46,7 +48,8 @@ public final class WebHmiExporter {
             {"TargetTag", "SetpointTag", "ValueTag", "OpenTag", "ClosedTag", "RunTag", "LevelTag"};
     /** Operator controls and indicators: drawn as flat widgets instead of equipment outlines. */
     private static final Set<String> WIDGETS = Set.of("PushButton", "SelectorSwitch", "EStopMushroom",
-            "PilotLamp", "NumericReadout", "NumericSetpoint", "BarGraph", "TrendChart");
+            "PilotLamp", "NumericReadout", "NumericSetpoint", "BarGraph", "TrendChart",
+            "TextLabel", "StateIndicator", "ToggleSwitch", "Gauge", "Slider");
     private static final String[] READOUT_ROLES = {"ValueTag", "TempTag", "LevelTag", "PositionTag", "SpeedTag", "SetpointTag", "TargetTag"};
 
     public record Result(String html, byte[] gzip, List<String> warnings) {
@@ -73,6 +76,8 @@ public final class WebHmiExporter {
     private final Map<String, Object> tags = new LinkedHashMap<>();
     private final List<Object> bindings = new ArrayList<>();
     private int nextId;
+    /** Grid size in px of the screen being exported; slider geometry depends on it. */
+    private int grid = 10;
 
     private WebHmiExporter(ScadaProject project, HmiSlotMap slotMap, Enhanced enhanced) {
         this.project = project;
@@ -199,6 +204,7 @@ public final class WebHmiExporter {
 
     private String screenSvg(ScadaScreen screen, int index) {
         int g = screen.getGridSizePx();
+        grid = g;
         int[] box = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
         for (ScadaSymbolInstance s : screen.getSymbols()) {
             grow(box, s.getGridX(), s.getGridY());
@@ -236,7 +242,9 @@ public final class WebHmiExporter {
             m.put("dark", dark);
             m.put("pipes", modelPipes);
             List<Object> symbols = new ArrayList<>();
-            for (ScadaSymbolInstance s : ordered) symbols.add(modelSymbol(s, g));
+            for (ScadaSymbolInstance s : ordered) {
+                if (!builtInOnly(s)) symbols.add(modelSymbol(s, g));
+            }
             m.put("symbols", symbols);
             modelScreens.add(m);
         }
@@ -437,6 +445,15 @@ public final class WebHmiExporter {
 
     // ---- operator controls and indicators -----------------------------------------------------
 
+    /**
+     * Widgets the downloaded (enhanced) renderer must leave alone: the ones it has no artwork for, and any
+     * widget the user restyled, because its generated artwork cannot follow colours, fonts or captions.
+     */
+    private static boolean builtInOnly(ScadaSymbolInstance sym) {
+        return WIDGETS.contains(sym.getSymbolType())
+                && (WidgetStyle.isNewType(sym.getSymbolType()) || WidgetStyle.isCustomized(sym));
+    }
+
     /** Flat widget with its value inside and its name underneath; never rotated, so text stays upright. */
     private void widget(StringBuilder sb, ScadaSymbolInstance sym, int g) {
         String type = sym.getSymbolType();
@@ -447,6 +464,7 @@ public final class WebHmiExporter {
         double cx = w / 2;
         double cy = h / 2;
         double r = Math.min(w, h) / 2;
+        double scale = g / 10.0;
 
         String tagName = null;
         for (String role : CONTROL_ROLES) {
@@ -456,34 +474,60 @@ public final class WebHmiExporter {
                 break;
             }
         }
-        if (tagName == null) {
+        boolean label = type.equals("TextLabel");
+        List<TextTemplate.Part> parts = label
+                ? TextTemplate.parse(sym.getProperty(WidgetStyle.TEMPLATE, WidgetStyle.DEFAULT_TEMPLATE)) : List.of();
+        List<String> labelTags = new ArrayList<>();
+        for (String role : TextTemplate.ROLES) {
+            String t = sym.getTagBindings().get(role);
+            labelTags.add(t == null ? "" : t.trim());
+        }
+        if (label) {
+            for (TextTemplate.Part part : parts) {
+                if (part instanceof TextTemplate.Ref ref && ref.tag() == null
+                        && (ref.index() >= labelTags.size() || labelTags.get(ref.index()).isEmpty())) {
+                    warnings.add("'" + sym.getName() + "': placeholder " + (ref.index() + 1) + " has no tag ("
+                            + TextTemplate.ROLES.get(Math.min(ref.index(), TextTemplate.ROLES.size() - 1)) + "); it will show ---.");
+                }
+            }
+        } else if (tagName == null) {
             warnings.add("'" + sym.getName() + "' has no tag assigned; it will show no data.");
         }
         String tag = useTag(tagName);
 
         String id = newId();
-        sb.append("<g id=\"").append(id).append("\" class=\"sym widget nodata\"");
-        Color custom = ScadaScreen.parseHexColor(sym.getProperties().get("Color"), null);
-        if (custom != null) sb.append(" style=\"--on:").append(hex(custom)).append('"');
+        sb.append("<g id=\"").append(id).append("\" class=\"").append(builtInOnly(sym) ? "widget wg nodata" : "sym widget nodata").append('"');
+        StringBuilder vars = new StringBuilder();
+        cssVar(vars, "--on", WidgetStyle.color(sym, "Color"));
+        cssVar(vars, "--tx", WidgetStyle.color(sym, WidgetStyle.TEXT_COLOR));
+        cssVar(vars, "--bg", WidgetStyle.color(sym, WidgetStyle.BACK_COLOR));
+        cssVar(vars, "--bd", WidgetStyle.color(sym, WidgetStyle.BORDER_COLOR));
+        cssVar(vars, "--ac", WidgetStyle.color(sym, WidgetStyle.ACCENT_COLOR));
+        if (vars.length() > 0) sb.append(" style=\"").append(vars).append('"');
         sb.append('>');
         if (!sym.getTooltip().isBlank()) sb.append("<title>").append(esc(sym.getTooltip())).append("</title>");
-        sb.append("<g transform=\"translate(").append(n(x)).append(' ').append(n(y)).append(")\">");
+        sb.append("<g id=\"").append(id).append("g\" transform=\"translate(").append(n(x)).append(' ').append(n(y)).append(")\">");
 
         double min = number(sym.getProperty("Min", sym.getProperty("rangeMin", "0")), 0);
         double max = number(sym.getProperty("Max", sym.getProperty("rangeMax", "100")), 100);
         if (max <= min) max = min + 100;
-        double font = Math.max(8, Math.min(15, Math.min(h * 0.4, w * 0.2)));
+        boolean customFont = WidgetStyle.fontSize(sym) > 0;
+        double font = customFont ? WidgetStyle.fontSize(sym) * scale : Math.max(8, Math.min(15, Math.min(h * 0.4, w * 0.2)));
+        String weight = sym.getProperty(WidgetStyle.BOLD, "").isEmpty() ? ""
+                : ";font-weight:" + (WidgetStyle.flag(sym, WidgetStyle.BOLD, true) ? "700" : "400");
+        Map<String, Object> extra = new LinkedHashMap<>();
+        boolean showValue = WidgetStyle.flag(sym, WidgetStyle.SHOW_VALUE, true);
 
         switch (type) {
             case "PushButton" -> {
                 rect(sb, " class=\"box lit\"", 1, 1, w - 2, h - 2, Math.min(w, h) * 0.18);
-                valueText(sb, id + "t", cx, cy, font);
+                valueText(sb, id + "t", cx, cy, font, weight, "");
             }
             case "PilotLamp" -> circle(sb, "box lit", cx, cy, r - 1);
             case "EStopMushroom" -> {
                 circle(sb, "box collar", cx, cy, r - 1);
                 circle(sb, "cap", cx, cy, (r - 1) * 0.72);
-                valueText(sb, id + "t", cx, cy, Math.max(7, r * 0.34));
+                valueText(sb, id + "t", cx, cy, Math.max(7, r * 0.34), "", "");
             }
             case "SelectorSwitch" -> {
                 circle(sb, "box", cx, cy, r - 1);
@@ -493,13 +537,106 @@ public final class WebHmiExporter {
             }
             case "NumericReadout", "NumericSetpoint" -> {
                 rect(sb, type.equals("NumericSetpoint") ? " class=\"box input\"" : " class=\"box\"", 1, 1, w - 2, h - 2, 2);
-                valueText(sb, id + "t", cx, cy, font);
+                String[] a = anchor(sym, w, "center");
+                valueText(sb, id + "t", Double.parseDouble(a[0]), cy, font, ";text-anchor:" + a[1] + weight, "");
             }
             case "BarGraph" -> {
                 rect(sb, " class=\"box\"", 1, 1, w - 2, h - 2, 2);
-                sb.append("<rect id=\"").append(id).append("l\" class=\"bar\" x=\"3\" y=\"").append(n(h - 3))
-                        .append("\" width=\"").append(n(Math.max(0, w - 6))).append("\" height=\"0\"/>");
-                valueText(sb, id + "t", cx, cy, Math.max(8, Math.min(13, w * 0.25)));
+                if (WidgetStyle.horizontal(sym)) {
+                    sb.append("<rect id=\"").append(id).append("l\" class=\"bar\" x=\"3\" y=\"3\" width=\"0\" height=\"")
+                            .append(n(Math.max(0, h - 6))).append("\"/>");
+                    extra.put("o", "h");
+                } else {
+                    sb.append("<rect id=\"").append(id).append("l\" class=\"bar\" x=\"3\" y=\"").append(n(h - 3))
+                            .append("\" width=\"").append(n(Math.max(0, w - 6))).append("\" height=\"0\"/>");
+                }
+                if (!sym.getProperties().containsKey(WidgetStyle.SHOW_VALUE) || showValue) {
+                    String[] a = anchor(sym, w, "center");
+                    valueText(sb, id + "t", Double.parseDouble(a[0]), cy,
+                            customFont ? font : Math.max(8, Math.min(13, w * 0.25)), ";text-anchor:" + a[1] + weight, "");
+                }
+            }
+            case "TextLabel" -> {
+                if (WidgetStyle.color(sym, WidgetStyle.BACK_COLOR) != null || WidgetStyle.color(sym, WidgetStyle.BORDER_COLOR) != null) {
+                    rect(sb, " class=\"tlbox\"", 1, 1, w - 2, h - 2, 2);
+                }
+                String[] a = anchor(sym, w, "left");
+                double labelFont = customFont ? font : Math.max(9, Math.min(40, h * 0.55));
+                valueText(sb, id + "t", Double.parseDouble(a[0]), cy, labelFont, ";text-anchor:" + a[1] + weight, "tl");
+                if (!customFont) {   // automatic size: shrink a long text to the widget width
+                    extra.put("fs", labelFont);
+                    extra.put("fit", Math.max(1, w - 8));
+                }
+                List<Object> compiled = new ArrayList<>();
+                for (TextTemplate.Part part : parts) {
+                    if (part instanceof TextTemplate.Lit lit) {
+                        compiled.add(lit.text());
+                    } else if (part instanceof TextTemplate.Ref ref) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        String resolved = TextTemplate.resolve(ref, labelTags);
+                        m.put("t", resolved == null || resolved.isEmpty() ? null : useTag(resolved));
+                        int d = ref.decimals() >= 0 ? ref.decimals() : WidgetStyle.decimals(sym);
+                        if (d >= 0) m.put("d", d);
+                        if (ref.unit()) m.put("u", 1);
+                        compiled.add(m);
+                    }
+                }
+                extra.put("parts", compiled);
+            }
+            case "StateIndicator" -> {
+                rect(sb, " id=\"" + id + "f\" class=\"box\"", 1, 1, w - 2, h - 2, Math.min(w, h) * 0.25);
+                String[] a = anchor(sym, w, "center");
+                valueText(sb, id + "t", Double.parseDouble(a[0]), cy, customFont ? font : Math.max(8, Math.min(30, h * 0.45)),
+                        ";text-anchor:" + a[1] + weight, "");
+                List<Object> states = new ArrayList<>();
+                for (WidgetStyle.State st : WidgetStyle.parseStates(sym.getProperty(WidgetStyle.STATES, WidgetStyle.DEFAULT_STATES))) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    if (st.any()) m.put("any", 1);
+                    else m.put("v", st.value());
+                    m.put("t", st.text());
+                    if (st.color() != null) m.put("c", hex(st.color()));
+                    states.add(m);
+                }
+                extra.put("states", states);
+                if (WidgetStyle.color(sym, WidgetStyle.TEXT_COLOR) != null) extra.put("tc", 1);
+            }
+            case "ToggleSwitch" -> {
+                double th = Math.min(h - 4.0, (w - 4.0) * 0.55);
+                double tw = Math.min(w - 4.0, th * 2.0);
+                double x0 = (w - tw) / 2.0;
+                rect(sb, " id=\"" + id + "f\" class=\"track\"", x0, (h - th) / 2.0, tw, th, th / 2);
+                valueText(sb, id + "t", cx, cy, customFont ? font : Math.max(6, th * 0.38), weight, "tg");
+                sb.append("<circle id=\"").append(id).append("m\" class=\"thumb\" cx=\"").append(n(x0 + th / 2))
+                        .append("\" cy=\"").append(n(cy)).append("\" r=\"").append(n((th - 4) / 2)).append("\"/>");
+                extra.put("tg", List.of(x0, (h - th) / 2.0, tw, th));
+            }
+            case "Gauge" -> {
+                double stroke = Math.max(3, Math.min(w, h) * 0.12);
+                double gr = Math.min(w, h) / 2 - stroke / 2 - 1;
+                sb.append("<path class=\"g-track\" style=\"stroke-width:").append(n(stroke)).append("px\" d=\"")
+                        .append(arc(cx, cy, gr, 135, 405)).append("\"/>");
+                sb.append("<path id=\"").append(id).append("l\" class=\"g-val\" style=\"stroke-width:").append(n(stroke))
+                        .append("px\" d=\"\"/>");
+                if (showValue) {
+                    valueText(sb, id + "t", cx, cy, customFont ? font : Math.max(8, gr * 0.5), weight, "");
+                }
+            }
+            case "Slider" -> {
+                boolean horizontal = !WidgetStyle.vertical(sym);
+                double[] geo = WidgetStyle.sliderGeometry(w, h, horizontal, scale);
+                double track = Math.max(3, geo[4] * 0.6);
+                sb.append("<line class=\"s-track\" style=\"stroke-width:").append(n(track)).append("px\" x1=\"").append(n(geo[0]))
+                        .append("\" y1=\"").append(n(geo[1])).append("\" x2=\"").append(n(geo[2])).append("\" y2=\"").append(n(geo[3])).append("\"/>");
+                sb.append("<line id=\"").append(id).append("l\" class=\"s-fill\" style=\"stroke-width:").append(n(track))
+                        .append("px\" x1=\"").append(n(geo[0])).append("\" y1=\"").append(n(geo[1])).append("\" x2=\"").append(n(geo[0]))
+                        .append("\" y2=\"").append(n(geo[1])).append("\"/>");
+                sb.append("<circle id=\"").append(id).append("m\" class=\"thumb\" cx=\"").append(n(geo[0]))
+                        .append("\" cy=\"").append(n(geo[1])).append("\" r=\"").append(n(geo[4])).append("\"/>");
+                if (showValue) {
+                    valueText(sb, id + "t", geo[5], geo[6],
+                            customFont ? font : Math.max(8, Math.min(15, Math.min(w, h) * (horizontal ? 0.28 : 0.3))), weight, "");
+                }
+                extra.put("geo", java.util.Arrays.stream(geo).limit(4).boxed().toList());
             }
             default -> {   // TrendChart
                 rect(sb, " class=\"box input\"", 1, 1, w - 2, h - 2, 2);
@@ -515,7 +652,7 @@ public final class WebHmiExporter {
         sb.append("</g>");
 
         double below = y + h + 12;
-        if (sym.isShowLabel() && !sym.getName().isBlank()) {
+        if (sym.isShowLabel() && !sym.getName().isBlank() && !label) {
             text(sb, "label", x + cx + sym.getLabelOffsetX(), below + sym.getLabelOffsetY(), sym.getName(), null);
             below += 13;
         }
@@ -537,14 +674,46 @@ public final class WebHmiExporter {
         b.put("max", max);
         b.put("width", w);
         b.put("height", h);
+        int decimals = WidgetStyle.decimals(sym);
+        if (decimals >= 0) b.put("dec", decimals);
+        String unit = sym.getProperty("EngineeringUnits", sym.getProperty("unit", ""));
+        if (!unit.isBlank()) b.put("u", unit);
+        String on = sym.getProperty(WidgetStyle.ON_TEXT, "");
+        String off = sym.getProperty(WidgetStyle.OFF_TEXT, "");
+        if (!on.isBlank()) b.put("on", on);
+        if (!off.isBlank()) b.put("off", off);
+        b.putAll(extra);
 
         control(sym, type, id);
         sb.append("</g>");
     }
 
-    private static void valueText(StringBuilder sb, String id, double x, double y, double size) {
-        sb.append("<text id=\"").append(id).append("\" class=\"value\" style=\"font-size:").append(n(size))
-                .append("px\" x=\"").append(n(x)).append("\" y=\"").append(n(y)).append("\">---</text>");
+    private static void cssVar(StringBuilder vars, String name, Color color) {
+        if (color != null) vars.append(name).append(':').append(hex(color)).append(';');
+    }
+
+    /** x position and text-anchor for the widget's alignment. */
+    private static String[] anchor(ScadaSymbolInstance sym, double w, String fallback) {
+        return switch (WidgetStyle.align(sym, fallback)) {
+            case "left" -> new String[]{"4", "start"};
+            case "right" -> new String[]{n(w - 4), "end"};
+            default -> new String[]{n(w / 2), "middle"};
+        };
+    }
+
+    /** SVG arc along a circle from angle a0 to a1 (degrees, clockwise from 3 o'clock). */
+    private static String arc(double cx, double cy, double r, double a0, double a1) {
+        double x0 = cx + r * Math.cos(Math.toRadians(a0));
+        double y0 = cy + r * Math.sin(Math.toRadians(a0));
+        double x1 = cx + r * Math.cos(Math.toRadians(a1));
+        double y1 = cy + r * Math.sin(Math.toRadians(a1));
+        return "M" + n(x0) + ' ' + n(y0) + 'A' + n(r) + ' ' + n(r) + " 0 " + (a1 - a0 > 180 ? 1 : 0) + " 1 " + n(x1) + ' ' + n(y1);
+    }
+
+    private static void valueText(StringBuilder sb, String id, double x, double y, double size, String extraStyle, String extraClass) {
+        sb.append("<text id=\"").append(id).append("\" class=\"value").append(extraClass.isEmpty() ? "" : " " + extraClass)
+                .append("\" style=\"font-size:").append(n(size)).append("px").append(extraStyle)
+                .append("\" x=\"").append(n(x)).append("\" y=\"").append(n(y)).append("\">---</text>");
     }
 
     private void putTag(Map<String, Object> m, String key, String tagName) {
@@ -645,6 +814,8 @@ public final class WebHmiExporter {
                     "Momentary".equalsIgnoreCase(sym.getProperties().getOrDefault("ButtonMode", "Toggle")) ? "momentary" : "toggle";
             case "SelectorSwitch" -> "selector";
             case "NumericSetpoint" -> "set";
+            case "ToggleSwitch" -> "toggle";
+            case "Slider" -> "slider";
             default -> (motor || TOGGLE_VALVES.contains(type)) ? "toggle" : null;
         };
         if (action == null) return null;
@@ -657,6 +828,21 @@ public final class WebHmiExporter {
             b.put("t", used);
             b.put("a", action);
             b.put("name", sym.getName());
+            double min = number(sym.getProperty("Min", sym.getProperty("rangeMin", "0")), 0);
+            double max = number(sym.getProperty("Max", sym.getProperty("rangeMax", "100")), 100);
+            if (max <= min) max = min + 100;
+            if (action.equals("slider")) {
+                b.put("min", min);
+                b.put("max", max);
+                double step = WidgetStyle.number(sym, WidgetStyle.STEP, 0);
+                if (step > 0) b.put("step", step);
+                b.put("geo", java.util.Arrays.stream(WidgetStyle.sliderGeometry(
+                        sym.getEffectiveGridW() * (double) grid, sym.getEffectiveGridH() * (double) grid,
+                        !WidgetStyle.vertical(sym), grid / 10.0)).limit(4).boxed().toList());
+            } else if (action.equals("set") && WidgetStyle.flag(sym, WidgetStyle.CLAMP, false)) {
+                b.put("min", min);
+                b.put("max", max);
+            }
             return b;
         }
         return null;

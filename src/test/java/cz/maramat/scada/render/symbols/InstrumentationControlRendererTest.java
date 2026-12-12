@@ -100,4 +100,43 @@ class InstrumentationControlRendererTest {
         }
         return img;
     }
+
+    @Test
+    void newStyledWidgetsRenderWithTemplatesAndColours() {
+        ScadaProject project = new ScadaProject();
+        ScadaTag val = new ScadaTag("PV_1", DataType.FLOAT, TagSourceType.INTERNAL);
+        val.setRuntimeValue(42.0);
+        project.putTag(val);
+        InternalTagProvider tags = new InternalTagProvider();
+        SymbolLayerCache cache = new SymbolLayerCache();
+        EquipmentSymbolRenderer renderer = new EquipmentSymbolRenderer();
+
+        for (String type : List.of("TextLabel", "StateIndicator", "ToggleSwitch", "Gauge", "Slider", "BarGraph", "NumericReadout")) {
+            assertTrue(SymbolCatalog.isResizable(type), type);
+            ScadaSymbolInstance sym = new ScadaSymbolInstance(type, "W", 1, 1, 12, 5);
+            sym.getTagBindings().put("ValueTag", "PV_1");
+            sym.setProperty("Template", "Level %.1f / {{ PV_1 | 0 }}");
+            sym.setProperty("BackColor", "#112233");
+            sym.setProperty("TextColor", "#FFFFFF");
+            sym.setProperty("AccentColor", "#FF8800");
+            sym.setProperty("FontSize", "12");
+            sym.setProperty("Decimals", "1");
+            sym.setProperty("Orientation", "horizontal");
+
+            BufferedImage img = new BufferedImage(200, 100, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = img.createGraphics();
+            try {
+                renderer.paintSymbol(g, sym, 10, project, tags, cache, 1000L, true);
+            } finally {
+                g.dispose();
+            }
+            boolean drawn = false;
+            for (int y = 10; y < 60 && !drawn; y++) {
+                for (int x = 10; x < 130 && !drawn; x++) {
+                    drawn = (img.getRGB(x, y) >>> 24) != 0;
+                }
+            }
+            assertTrue(drawn, type + " painted nothing");
+        }
+    }
 }

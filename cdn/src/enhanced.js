@@ -39,6 +39,7 @@ document.head.append(Object.assign(document.createElement('style'), {className: 
 .enh-sym.active .flame{opacity:1;animation:enh-flame .6s ease-in-out infinite alternate;transform-box:fill-box;transform-origin:50% 100%}
 .enh-sym .belt{stroke-dasharray:6 6;animation:enh-belt .6s linear infinite;animation-play-state:paused}
 .enh-sym.active .belt{animation-play-state:running}
+.enh-sym .libsym text{fill:inherit}
 .enh-sym .lbl{fill:#2e3338;font-size:11px;text-anchor:middle;pointer-events:none}
 .enh-sym .val{fill:#2e3338;font-size:12px;font-weight:700;text-anchor:middle;pointer-events:none}
 .enh-sym.warn .val{fill:#9a5b00}

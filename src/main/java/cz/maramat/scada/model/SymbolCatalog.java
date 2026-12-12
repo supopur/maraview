@@ -782,10 +782,10 @@ public final class SymbolCatalog {
         register("PushButton", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 4, 4, 2, 2, true, List.of(
                 new PortSpec("sig", "Contact", 1.0, 0.5, CardinalDirection.EAST, ConnectionType.CONTROL_SIGNAL)
         ));
-        register("SelectorSwitch", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 4, 4, 4, 4, false, List.of(
+        register("SelectorSwitch", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 4, 4, 2, 2, true, List.of(
                 new PortSpec("sig", "Contact", 1.0, 0.5, CardinalDirection.EAST, ConnectionType.CONTROL_SIGNAL)
         ));
-        register("EStopMushroom", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 5, 5, 5, 5, false, List.of(
+        register("EStopMushroom", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 5, 5, 3, 3, true, List.of(
                 new PortSpec("sig", "Safety NC", 1.0, 0.5, CardinalDirection.EAST, ConnectionType.CONTROL_SIGNAL)
         ));
         register("PilotLamp", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 4, 4, 2, 2, true, List.of(
@@ -795,6 +795,11 @@ public final class SymbolCatalog {
         register("NumericSetpoint", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 8, 4, 6, 3, true, List.of());
         register("BarGraph", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 5, 10, 4, 6, true, List.of());
         register("TrendChart", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 16, 10, 10, 6, true, List.of());
+        register("TextLabel", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 16, 3, 2, 1, true, List.of());
+        register("StateIndicator", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 10, 3, 3, 2, true, List.of());
+        register("ToggleSwitch", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 6, 3, 3, 2, true, List.of());
+        register("Gauge", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 10, 10, 5, 5, true, List.of());
+        register("Slider", "Operator Controls", EquipmentDomain.OPERATOR_CONTROL, 14, 4, 5, 2, true, List.of());
     }
 
     private SymbolCatalog() {
@@ -933,7 +938,11 @@ public final class SymbolCatalog {
             case "PushButton", "SelectorSwitch", "EStopMushroom", "PilotLamp" -> {
                 return List.of("RunTag");
             }
-            case "NumericReadout", "NumericSetpoint", "BarGraph", "TrendChart" -> {
+            case "TextLabel" -> {
+                return TextTemplate.ROLES;
+            }
+            case "NumericReadout", "NumericSetpoint", "BarGraph", "TrendChart",
+                 "StateIndicator", "ToggleSwitch", "Gauge", "Slider" -> {
                 return List.of("ValueTag");
             }
             // Electrical switching & drives
@@ -981,7 +990,8 @@ public final class SymbolCatalog {
         EquipmentDomain dom = getDomain(symbolType);
         if (dom == EquipmentDomain.MAR_SENSOR) return true;
         if (symbolType.equals("NumericReadout") || symbolType.equals("NumericSetpoint")
-                || symbolType.equals("BarGraph") || symbolType.equals("TrendChart")) {
+                || symbolType.equals("BarGraph") || symbolType.equals("TrendChart")
+                || symbolType.equals("Gauge") || symbolType.equals("Slider")) {
             return true;
         }
         return symbolType.contains("Tank") || symbolType.equals("HopperSilo") || symbolType.equals("OpenBasin");

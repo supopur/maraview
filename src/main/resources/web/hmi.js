@@ -166,12 +166,13 @@ function setupRange() {
 const ratio = (b, v) => v === undefined || b.max <= b.min ? 0 : Math.min(1, Math.max(0, (v - b.min) / (b.max - b.min)));
 
 function widget(el, b) {
-  const v = val(b.t), text = $(b.id + 't');
+  const v = b.drag !== undefined ? b.drag : val(b.t), text = $(b.id + 't');
   el.classList.toggle('active', !!v);
-  el.classList.toggle('nodata', v === undefined);
+  el.classList.toggle('nodata', b.w !== 'TextLabel' && v === undefined);
   const show = s => { if (text) text.textContent = v === undefined ? '---' : s; };
+  const number = () => formatValue(b.t, b.dec, true, b.u);
   if (b.w === 'PushButton') {
-    show(v ? 'ON' : 'OFF');
+    show(v ? (b.on || 'ON') : (b.off || 'OFF'));
   } else if (b.w === 'EStopMushroom') {
     show(v ? 'STOP' : '');
   } else if (b.w === 'SelectorSwitch') {
@@ -179,12 +180,49 @@ function widget(el, b) {
     const pos = v === undefined ? 0 : bool ? (v ? 1 : -1) : Math.min(2, Math.max(0, Math.round(v))) - 1;
     $(b.id + 'k').setAttribute('transform', `rotate(${v === undefined ? 0 : pos * 45} ${b.width / 2} ${b.height / 2})`);
     show(bool ? (v ? 'ON' : 'OFF') : String(Math.round(v)));
+  } else if (b.w === 'TextLabel') {
+    text.textContent = b.parts.map(p => typeof p === 'string' ? p : p.t == null ? '---' : formatValue(p.t, p.d ?? -1, !!p.u)).join('');
+    if (b.fit) {
+      text.style.fontSize = b.fs + 'px';
+      const len = text.getComputedTextLength();
+      if (len > b.fit) text.style.fontSize = Math.max(6, b.fs * b.fit / len) + 'px';
+    }
+  } else if (b.w === 'StateIndicator') {
+    const state = v === undefined ? null
+        : b.states.find(s => !s.any && Math.abs(s.v - v) < 1e-6) || b.states.find(s => s.any);
+    const box = $(b.id + 'f');
+    box.style.fill = state && state.c ? state.c : '';
+    text.textContent = v === undefined ? '---' : state ? state.t : String(v);
+    if (!b.tc) text.style.fill = state && state.c ? contrast(state.c) : '';
+  } else if (b.w === 'ToggleSwitch') {
+    const [x0, , tw, th] = b.tg;
+    $(b.id + 'm').setAttribute('cx', v ? x0 + tw - th / 2 : x0 + th / 2);
+    text.setAttribute('x', v ? x0 + (tw - th) / 2 : x0 + th + (tw - th) / 2);
+    show(v ? (b.on || 'ON') : (b.off || 'OFF'));
+  } else if (b.w === 'Gauge') {
+    const s = Math.max(3, Math.min(b.width, b.height) * 0.12), r = Math.min(b.width, b.height) / 2 - s / 2 - 1;
+    const f = v === undefined ? 0 : ratio(b, v);
+    $(b.id + 'l').setAttribute('d', f > 0.001 ? arc(b.width / 2, b.height / 2, r, 135, 135 + 270 * f) : '');
+    show(number());
+  } else if (b.w === 'Slider') {
+    const [x0, y0, x1, y1] = b.geo, f = v === undefined ? 0 : ratio(b, v);
+    const x = x0 + (x1 - x0) * f, y = y0 + (y1 - y0) * f;
+    $(b.id + 'm').setAttribute('cx', x);
+    $(b.id + 'm').setAttribute('cy', y);
+    $(b.id + 'l').setAttribute('x2', x);
+    $(b.id + 'l').setAttribute('y2', y);
+    show(number());
   } else {
-    show(v === undefined ? '' : format(b.t));
+    show(v === undefined ? '' : number());
     if (b.w === 'BarGraph') {
-      const height = ratio(b, v) * Math.max(0, b.height - 6);
-      $(b.id + 'l').setAttribute('y', b.height - 3 - height);
-      $(b.id + 'l').setAttribute('height', height);
+      const bar = $(b.id + 'l');
+      if (b.o === 'h') {
+        bar.setAttribute('width', ratio(b, v) * Math.max(0, b.width - 6));
+      } else {
+        const height = ratio(b, v) * Math.max(0, b.height - 6);
+        bar.setAttribute('y', b.height - 3 - height);
+        bar.setAttribute('height', height);
+      }
     } else if (b.w === 'TrendChart') {
       $(b.id + 'l').setAttribute('d', trendPath(b));
       $(b.id + 'r').textContent = RANGES.find(r => r[0] === rangeMin)[1];
@@ -203,12 +241,27 @@ function severity(name) {           // 2 = alarm, 1 = warning
   return v >= a.h || v <= a.l ? 1 : 0;
 }
 
-function format(name) {
+// dec < 0: automatic (floats with one decimal); unit overrides the tag's engineering unit.
+function formatValue(name, dec = -1, withUnit = false, unit) {
   const t = HMI.tags[name], v = val(name);
-  if (v === undefined) return '---';
+  if (!t || v === undefined) return '---';
   if (t.bool || t.s >> 14 === 0) return v ? 'ON' : 'OFF';
-  const text = t.s >> 14 === 3 ? v.toFixed(1) : String(v);
-  return t.u ? text + ' ' + t.u : text;
+  const text = dec >= 0 ? v.toFixed(dec) : t.s >> 14 === 3 ? v.toFixed(1) : String(v);
+  const u = unit || t.u;
+  return withUnit && u ? text + ' ' + u : text;
+}
+const format = name => formatValue(name, -1, true);
+
+const contrast = hex => {
+  const n = parseInt(hex.slice(1), 16);
+  return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) < 140 ? '#fff' : '#14171a';
+};
+
+// SVG arc on a circle, angles in degrees clockwise from 3 o'clock.
+function arc(cx, cy, r, a0, a1) {
+  const p = a => [cx + r * Math.cos(a * Math.PI / 180), cy + r * Math.sin(a * Math.PI / 180)];
+  const [x0, y0] = p(a0), [x1, y1] = p(a1);
+  return `M${x0},${y0}A${r},${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1},${y1}`;
 }
 
 let render = function () {
@@ -301,7 +354,7 @@ async function write(name, value) {
 }
 
 // Operator action shared by the built-in symbols and an enhanced renderer: asks for the PIN, confirms, writes.
-async function operate(action, tag, name) {
+async function operate(action, tag, name, spec) {
   const cur = val(tag);
   if (cur === undefined || !(await unlock())) return;
   let next;
@@ -310,6 +363,10 @@ async function operate(action, tag, name) {
     if (text == null || text.trim() === '') return;
     next = Number(text.replace(',', '.'));
     if (!Number.isFinite(next)) return;
+    if (spec && spec.min !== undefined && (next < spec.min || next > spec.max)) {
+      await ask(`Value must be between ${spec.min} and ${spec.max}.`);
+      return;
+    }
   } else {
     next = action === 'selector' && HMI.tags[tag].s >> 14 !== 0 ? (Math.round(cur) + 1) % 3 : cur ? 0 : 1;
     if (await ask(name + ': change ' + tag + ' to ' + next + '?') == null) return;
@@ -335,11 +392,57 @@ function momentary(el, tag) {
   addEventListener('blur', release);
 }
 
+// Slider: drag along the track; values are sent one at a time while dragging and once more on release.
+function slider(el, c) {
+  const wb = HMI.bind.find(x => x.k === 'w' && x.id === c.id), inner = $(c.id + 'g');
+  const [x0, y0, x1, y1] = c.geo, dx = x1 - x0, dy = y1 - y0;
+  let dragging = false, sending = false, latest = null;
+  const valueAt = e => {
+    const pt = el.ownerSVGElement.createSVGPoint();
+    pt.x = e.clientX;
+    pt.y = e.clientY;
+    const p = pt.matrixTransform(inner.getScreenCTM().inverse());
+    const f = Math.min(1, Math.max(0, ((p.x - x0) * dx + (p.y - y0) * dy) / (dx * dx + dy * dy)));
+    let v = c.min + f * (c.max - c.min);
+    if (c.step > 0) v = Math.min(c.max, Math.max(c.min, c.min + Math.round((v - c.min) / c.step) * c.step));
+    return v;
+  };
+  async function pump() {
+    if (sending) return;
+    sending = true;
+    try {
+      while (latest !== null) {
+        const v = latest;
+        latest = null;
+        await write(c.t, v);
+        await new Promise(r => setTimeout(r, 100));
+      }
+    } finally {
+      sending = false;
+      if (!dragging) { wb.drag = undefined; render(); }
+    }
+  }
+  const move = e => { wb.drag = latest = valueAt(e); render(); pump(); };
+  el.addEventListener('pointerdown', async e => {
+    if (!live()) return;
+    if (pin == null || Date.now() - pinUsed >= PIN_IDLE_MS) { await unlock(); return; }
+    el.setPointerCapture(e.pointerId);
+    dragging = true;
+    move(e);
+  });
+  el.addEventListener('pointermove', e => { if (dragging) move(e); });
+  const end = () => { if (dragging) { dragging = false; pump(); if (!sending) { wb.drag = undefined; render(); } } };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('lostpointercapture', end);
+}
+
 for (const b of HMI.bind.filter(x => x.k === 'ctl')) {
   const el = $(b.id);
   el.classList.add('ctl');
   if (b.a === 'momentary') momentary(el, b.t);
-  else el.addEventListener('click', () => operate(b.a, b.t, b.name));
+  else if (b.a === 'slider') slider(el, b);
+  else el.addEventListener('click', () => operate(b.a, b.t, b.name, b));
 }
 
 // ---- screens ----------------------------------------------------------------------------------
@@ -360,7 +463,8 @@ if (HMI.enhanced) enhance();
 const listeners = [];
 const host = {
   api: 1, model: HMI.model, tags: HMI.tags, root: document.querySelector('main'),
-  cdn: HMI.enhanced.url, sha256: HMI_VERIFY.sha256, hex: HMI_VERIFY.hex,
+  // lazy: a plain export has neither HMI.enhanced nor HMI_VERIFY
+  get cdn() { return HMI.enhanced.url; }, get sha256() { return HMI_VERIFY.sha256; }, get hex() { return HMI_VERIFY.hex; },
   live, val, on, format, severity, operate, momentary,
   rangeMinutes: () => rangeMin,
   history: tag => history[tag] || [],

@@ -256,3 +256,9 @@ Engineers should not have to manually bind a tag to every single pipe segment un
    - Win95/7 split dialog: Left `JTable` for standard geometry/appearance (`Name`, `X`, `Y`, `Width`, `Height`, `Rotation`, `FluidType`, `Tooltip`); Right panel for tag bindings (`RunTag`, `SpeedTag`, `FaultTag`, `LevelTag`, `SetpointTag`, `Min`, `Max`, `EngineeringUnits`) with `OperandPickerDialog` button.
 4. **Alarm Engine & Operator Mode:**
    - Configurable High/Low/Fault alarm thresholds per tag, live bottom `AlarmBannerPanel` (with `UNACK` blinking, timestamp, and `[Acknowledge]` button), screen navigation buttons, and seamless switching between **Design Mode** and **Operator Mode** (plus standalone launch from Maraflow's toolbar or CLI).
+
+---
+
+## 8. Related documents
+- [HMI_WIDGETS.md](HMI_WIDGETS.md) — operator widget reference (appearance options, text templates, states).
+- [SCADA_SERVER_ROADMAP.md](SCADA_SERVER_ROADMAP.md) — planned SCADA server: historian / data logging, alarms, users, fan-out.

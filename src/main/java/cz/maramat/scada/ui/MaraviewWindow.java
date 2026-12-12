@@ -733,7 +733,7 @@ public class MaraviewWindow extends JFrame {
         helpMenu.addSeparator();
         JMenuItem aboutItem = new JMenuItem("About Maraview");
         aboutItem.addActionListener(e -> JOptionPane.showMessageDialog(this,
-                "Maraview SCADA Designer & Operator Runtime V" + ScadaProject.VERSION,
+                "Maraview SCADA Designer & Operator Runtime V" + cz.maramat.update.UpdateClient.displayVersion(ScadaProject.VERSION),
                 "About Maraview", JOptionPane.INFORMATION_MESSAGE));
         helpMenu.add(aboutItem);
 
@@ -1081,7 +1081,7 @@ public class MaraviewWindow extends JFrame {
             homeScreenPanel.setRecentPaths(userConfig.getRecentProjects());
         }
         rootCardLayout.show(rootCardPanel, CARD_HOME);
-        setTitle("Maraview V" + ScadaProject.VERSION + " - SCADA Designer & Operator Runtime");
+        setTitle("Maraview V" + cz.maramat.update.UpdateClient.displayVersion(ScadaProject.VERSION) + " - SCADA Designer & Operator Runtime");
         statusLabel.setText(" Ready");
     }
 
@@ -1754,12 +1754,12 @@ public class MaraviewWindow extends JFrame {
 
     private void updateTitle() {
         if (!projectOpen || project == null) {
-            setTitle("Maraview V" + ScadaProject.VERSION + " - SCADA Designer & Operator Runtime");
+            setTitle("Maraview V" + cz.maramat.update.UpdateClient.displayVersion(ScadaProject.VERSION) + " - SCADA Designer & Operator Runtime");
             return;
         }
         String dirty = project.isDirty() ? "* " : "";
         String path = (project.getProjectFile() != null) ? project.getProjectFile().getAbsolutePath() : "unsaved";
         String mode = operatorMode ? "[OPERATOR]" : "[DESIGN]";
-        setTitle(dirty + project.getProjectName() + " (" + path + ") - Maraview V" + ScadaProject.VERSION + " " + mode);
+        setTitle(dirty + project.getProjectName() + " (" + path + ") - Maraview V" + cz.maramat.update.UpdateClient.displayVersion(ScadaProject.VERSION) + " " + mode);
     }
 }

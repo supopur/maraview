@@ -6,7 +6,7 @@ cd "$SCRIPT_DIR"
 
 APP_NAME="Maraview"
 APP_ID="maraview"
-APP_VERSION="${APP_VERSION:-1.0.0}"
+APP_VERSION="${APP_VERSION:-$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION")}"
 MAIN_CLASS="cz.maramat.Main"
 JAR_NAME="maraview-1.0-SNAPSHOT.jar"
 ICON_PATH="$SCRIPT_DIR/src/main/resources/icons/Maraview.png"

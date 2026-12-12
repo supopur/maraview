@@ -62,6 +62,7 @@ public class Main {
             }
             MaraviewWindow window = new MaraviewWindow(project, opModeFinal, userConfig);
             window.setVisible(true);
+            window.startUpdateChecks();
         });
     }
 

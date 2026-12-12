@@ -100,6 +100,7 @@ public class MaraviewWindow extends JFrame {
     private ScadaProject project;
     private boolean projectOpen = false;
     private UserConfig userConfig;
+    private final cz.maramat.update.SoftwareUpdate softwareUpdate;
     private final CardLayout rootCardLayout = new CardLayout();
     private final JPanel rootCardPanel = new JPanel(rootCardLayout);
     private HomeScreenPanel homeScreenPanel;
@@ -163,6 +164,17 @@ public class MaraviewWindow extends JFrame {
 
     public MaraviewWindow(ScadaProject initialProject, boolean startInOperatorMode, UserConfig userConfig) {
         this.userConfig = (userConfig == null) ? new UserConfig() : userConfig;
+        this.softwareUpdate = new cz.maramat.update.SoftwareUpdate(
+                cz.maramat.update.UpdateClient.forApp("Maraview", cz.maramat.scada.config.OsPaths.getConfigDir("MaraView")),
+                "maraview", "Maraview",
+                new cz.maramat.update.SoftwareUpdate.Host() {
+                    @Override public java.awt.Window window() { return MaraviewWindow.this; }
+                    @Override public boolean prepareExit() { return confirmDiscardUnsavedChanges(); }
+                    @Override public void exitNow() {
+                        shutDown();
+                        System.exit(0); // the installer waits for this process to end
+                    }
+                });
         this.maraflowTagProvider.setWriteExecutor(this.simPollExecutor);
         this.project = (initialProject == null) ? new ScadaProject() : initialProject;
         this.projectOpen = (initialProject != null);
@@ -710,6 +722,15 @@ public class MaraviewWindow extends JFrame {
         windowMenu.add(opItem);
 
         JMenu helpMenu = new JMenu("Help");
+        JMenuItem updateItem = new JMenuItem("Check for Updates...");
+        updateItem.addActionListener(e -> softwareUpdate.checkNow());
+        helpMenu.add(updateItem);
+        javax.swing.JCheckBoxMenuItem autoUpdateItem = new javax.swing.JCheckBoxMenuItem("Check for Updates Automatically");
+        autoUpdateItem.setSelected(softwareUpdate.client() != null && softwareUpdate.client().isAutoCheck());
+        autoUpdateItem.setEnabled(softwareUpdate.client() != null);
+        autoUpdateItem.addActionListener(e -> softwareUpdate.client().setAutoCheck(autoUpdateItem.isSelected()));
+        helpMenu.add(autoUpdateItem);
+        helpMenu.addSeparator();
         JMenuItem aboutItem = new JMenuItem("About Maraview");
         aboutItem.addActionListener(e -> JOptionPane.showMessageDialog(this,
                 "Maraview SCADA Designer & Operator Runtime V" + ScadaProject.VERSION,
@@ -1658,6 +1679,11 @@ public class MaraviewWindow extends JFrame {
         }
     }
 
+    /** Looks for a newer Maraview a few seconds after start (Help > Check for Updates Automatically). */
+    public void startUpdateChecks() {
+        softwareUpdate.checkOnStartup();
+    }
+
     private boolean confirmDiscardUnsavedChanges() {
         if (!projectOpen || !userConfig.isConfirmUnsavedChanges() || project == null || !project.isDirty()) {
             return true;
@@ -1674,6 +1700,10 @@ public class MaraviewWindow extends JFrame {
 
     private void attemptExit() {
         if (!confirmDiscardUnsavedChanges()) return;
+        shutDown();
+    }
+
+    private void shutDown() {
         if (userConfig.isRememberWindowBounds()) {
             boolean maximized = (getExtendedState() & JFrame.MAXIMIZED_BOTH) != 0;
             userConfig.setWindowMaximized(maximized);

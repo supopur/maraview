@@ -23,6 +23,12 @@ is not trusted: the manifest is one file `{"payload", "sig"}` signed with the re
 against the sha256 in it. The public key is `src/main/resources/update-signing.pub` in both apps; a build
 without that file does not check for updates.
 
+To release, run `cdn/updates/release-wizard.sh` and pick the products and versions. It bumps `VERSION`
+(or `PLC_HAL_FW_VERSION_*`), commits, tags `v<x.y.z>` and pushes; builds the macOS DMG or the firmware from a
+clean checkout of the tag; waits for CI's Setup.exe and AppImage on the GitHub release; signs everything in
+with `release.mjs` and publishes with `deploy.sh`. After a failure, run it again and pick the unfinished
+version. `DRY_RUN=1` shows the plan and changes nothing. The steps by hand:
+
     node updates/release.mjs keygen                                  # once; back the key up offline
     node updates/release.mjs add maraflow windows-x64 MaraFlow-1.2.0-Setup.exe --notes "What changed"
     node updates/release.mjs add maraview windows-x64 Maraview-1.2.0-Setup.exe

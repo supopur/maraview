@@ -148,6 +148,7 @@ public class MaraviewWindow extends JFrame {
     private final JPanel operatorBar = new JPanel(new BorderLayout());
     private final JPanel operatorScreenButtons = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 2));
     private final JLabel connStatusLabel = new JLabel(" ONLINE ");
+    private final JLabel designConnStatusLabel = new JLabel(" ONLINE ");
     private final Timer runtimeSyncTimer;
     private JSplitPane mainSplit;
     private JSplitPane rightSplit;
@@ -176,6 +177,10 @@ public class MaraviewWindow extends JFrame {
                     }
                 });
         this.maraflowTagProvider.setWriteExecutor(this.simPollExecutor);
+        this.maraflowTagProvider.setWriteErrorListener(msg -> SwingUtilities.invokeLater(() -> {
+            statusLabel.setText(" " + msg);
+            updateConnectionBadge();
+        }));
         this.project = (initialProject == null) ? new ScadaProject() : initialProject;
         this.projectOpen = (initialProject != null);
 
@@ -192,7 +197,7 @@ public class MaraviewWindow extends JFrame {
             }
         });
 
-        this.tagTableModel = new DefaultTableModel(new Object[]{"Tag", "Type", "Source", "Value"}, 0) {
+        this.tagTableModel = new DefaultTableModel(new Object[]{"Tag", "Type", "Source", "Value", "Quality"}, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
                 return false;
@@ -288,10 +293,19 @@ public class MaraviewWindow extends JFrame {
         alarmBanner.setVisible(this.userConfig.isShowAlarmBanner());
         northStack.add(alarmBanner, BorderLayout.SOUTH);
 
+        designConnStatusLabel.setOpaque(true);
+        designConnStatusLabel.setFont(new Font(Font.MONOSPACED, Font.BOLD, 11));
+        designConnStatusLabel.setForeground(Color.WHITE);
+        designConnStatusLabel.setBorder(BorderFactory.createEmptyBorder(1, 4, 1, 4));
+        JPanel rightStatus = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 1));
+        rightStatus.setOpaque(false);
+        rightStatus.add(designConnStatusLabel);
+        rightStatus.add(zoomLabel);
+
         statusBar = new JPanel(new BorderLayout());
         statusBar.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, new Color(0xD0, 0xD4, 0xD8)));
         statusBar.add(statusLabel, BorderLayout.WEST);
-        statusBar.add(zoomLabel, BorderLayout.EAST);
+        statusBar.add(rightStatus, BorderLayout.EAST);
         statusBar.setVisible(this.userConfig.isShowStatusBar());
 
         JPanel workspacePanel = new JPanel(new BorderLayout());
@@ -380,16 +394,23 @@ public class MaraviewWindow extends JFrame {
     }
 
     private void pollMaraflowSimAsync() {
+        if (!projectOpen || this.project == null) {
+            return;
+        }
         if (!simPollInFlight.compareAndSet(false, true)) {
             return;
         }
         final ScadaProject snapshotProject = this.project;
+        final boolean useBridge = (tagProvider == maraflowTagProvider);
+        final java.util.Set<String> refs = useBridge
+                ? maraflowTagProvider.collectRefs(snapshotProject)
+                : java.util.Set.of();
         simPollExecutor.submit(() -> {
             try {
                 final MaraflowBridgeTagProvider.Snapshot snap;
                 final MaraflowSimClient.SimStatus status;
-                if (snapshotProject != null && tagProvider == maraflowTagProvider) {
-                    snap = maraflowTagProvider.fetchSnapshot(snapshotProject);
+                if (useBridge) {
+                    snap = maraflowTagProvider.fetchSnapshot(refs);
                     status = maraflowSimClient.getLastStatus();
                 } else {
                     status = maraflowSimClient.refreshStatus();
@@ -397,40 +418,39 @@ public class MaraviewWindow extends JFrame {
                 }
                 SwingUtilities.invokeLater(() -> {
                     try {
-                        if (snapshotProject == this.project && status.online()) {
-                            boolean tagsChanged = false;
-                            boolean stateChanged = false;
-                            if (snapshotProject != null) {
-                                if (snap != null) {
-                                    tagsChanged = maraflowTagProvider.applySnapshot(snapshotProject, snap);
-                                } else {
-                                    tagProvider.syncAll(snapshotProject);
-                                    tagsChanged = true;
-                                }
-                            }
+                        if (!projectOpen || snapshotProject != this.project) {
+                            return;
+                        }
+                        boolean tagsChanged = false;
+                        boolean stateChanged = false;
+                        if (snap != null) {
+                            tagsChanged = maraflowTagProvider.applySnapshot(snapshotProject, snap);
+                        } else if (status.online()) {
+                            tagProvider.syncAll(snapshotProject);
+                            tagsChanged = true;
+                        }
+                        if (status.online()) {
                             SimState mapped = mapRemoteSimState(status.simState());
                             if (mapped != currentSimState) {
                                 updateSimUiState(mapped);
                                 stateChanged = true;
                             }
-                            long now = System.currentTimeMillis();
-                            alarmEngine.evaluate(project, now);
-                            if (stateChanged) {
-                                repaintActiveCanvas();
-                            } else if (tagsChanged) {
-                                if (snap != null) {
-                                    ScadaCanvas active = getActiveCanvas();
-                                    if (active != null) {
-                                        active.repaintForChangedTags(maraflowTagProvider.getLastChangedTagNames());
-                                    }
-                                } else {
-                                    repaintActiveCanvas();
-                                }
-                            }
-                            maybeRefreshPeriodicUi(now, tagsChanged || stateChanged);
-                        } else {
-                            maybeRefreshPeriodicUi(System.currentTimeMillis(), false);
                         }
+                        long now = System.currentTimeMillis();
+                        alarmEngine.evaluate(snapshotProject, now);
+                        if (stateChanged) {
+                            repaintActiveCanvas();
+                        } else if (tagsChanged) {
+                            if (snap != null) {
+                                ScadaCanvas active = getActiveCanvas();
+                                if (active != null) {
+                                    active.repaintForChangedTags(maraflowTagProvider.getLastChangedTagNames());
+                                }
+                            } else {
+                                repaintActiveCanvas();
+                            }
+                        }
+                        maybeRefreshPeriodicUi(now, tagsChanged || stateChanged);
                     } finally {
                         simPollInFlight.set(false);
                     }
@@ -943,17 +963,30 @@ public class MaraviewWindow extends JFrame {
 
     public void onSimStop() {
         if (isMaraflowSimMode()) {
+            final ScadaProject targetProject = this.project;
+            final boolean useBridge = (tagProvider == maraflowTagProvider);
+            final java.util.Set<String> refs = (useBridge && targetProject != null)
+                    ? maraflowTagProvider.collectRefs(targetProject)
+                    : java.util.Set.of();
             simPollExecutor.submit(() -> {
-                boolean ok = maraflowSimClient.stopSimulation();
-                if (ok && project != null) {
-                    tagProvider.syncAll(project);
-                }
+                MaraflowSimClient.SimStatus st = maraflowSimClient.sendCommand("STOP");
+                boolean ok = st.online() && (st.errorMessage() == null || st.errorMessage().isBlank());
+                MaraflowBridgeTagProvider.Snapshot snap = (ok && useBridge && targetProject != null)
+                        ? maraflowTagProvider.fetchSnapshot(refs)
+                        : null;
                 SwingUtilities.invokeLater(() -> {
-                    if (ok) {
+                    if (ok && targetProject == this.project) {
+                        if (snap != null) {
+                            maraflowTagProvider.applySnapshot(targetProject, snap);
+                        } else if (targetProject != null) {
+                            tagProvider.syncAll(targetProject);
+                        }
                         updateSimUiState(SimState.STOPPED);
                         refreshTagTable();
                         repaintActiveCanvas();
-                        statusLabel.setText(" Maraflow Simulation Stopped");
+                        statusLabel.setText(" PLC / Simulation Stopped");
+                    } else if (st.errorMessage() != null && !st.errorMessage().isBlank()) {
+                        statusLabel.setText(" Stop failed: " + st.errorMessage());
                     }
                     updateConnectionBadge();
                 });
@@ -1067,6 +1100,10 @@ public class MaraviewWindow extends JFrame {
     }
 
     private void showHomeScreen() {
+        if (runtimeSyncTimer != null && runtimeSyncTimer.isRunning()) {
+            runtimeSyncTimer.stop();
+        }
+        this.projectOpen = false;
         maraflowSimClient.disconnect();
         disposeAllCanvases();
         cz.maramat.scada.render.GraphicElementRenderer.clearImageCache();
@@ -1111,6 +1148,7 @@ public class MaraviewWindow extends JFrame {
         if (project == null) return;
         CommSettings comm = project.getCommSettings();
         if (comm != null && comm.isRemoteMaraProt()) {
+            reloadSlotMap();
             maraflowSimClient.configure(
                     comm.getHost(),
                     comm.getTcpPort(),
@@ -1221,25 +1259,44 @@ public class MaraviewWindow extends JFrame {
         operatorScreenButtons.repaint();
     }
 
+    private void reloadSlotMap() {
+        if (project == null) {
+            maraflowSimClient.setSlotMap(HmiSlotMap.empty());
+            return;
+        }
+        try {
+            maraflowSimClient.setSlotMap(HmiSlotMap.forMfl(project.getLinkedMflPath()));
+        } catch (IOException ex) {
+            maraflowSimClient.setSlotMap(HmiSlotMap.empty());
+            statusLabel.setText(" Warning: failed to load .mfl.slots: " + ex.getMessage());
+        }
+    }
+
     private void updateConnectionBadge() {
         boolean online = tagProvider.isConnected();
         String text;
         Color bg;
         if (isMaraflowSimMode()) {
+            CommSettings comm = (project != null) ? project.getCommSettings() : null;
+            String prefix = (comm != null && comm.getMode() == CommSettings.Mode.MARAPROT_TCP)
+                    ? " PLC: " : " MARAFLOW SIM: ";
             MaraflowSimClient.SimStatus st = maraflowSimClient.getLastStatus();
             if (online && st.online()) {
                 if (st.eStopActive()) {
-                    text = " MARAFLOW SIM: E-STOP ";
+                    text = prefix + "E-STOP ";
                     bg = new Color(0xD9, 0x26, 0x26);
                 } else if ("PAUSED".equalsIgnoreCase(st.simState())) {
-                    text = " MARAFLOW SIM: PAUSED ";
+                    text = prefix + "PAUSED ";
                     bg = new Color(0xD6, 0x89, 0x10);
+                } else if ("FAULT".equalsIgnoreCase(st.simState())) {
+                    text = prefix + "FAULT ";
+                    bg = new Color(0xD9, 0x26, 0x26);
                 } else {
-                    text = " MARAFLOW SIM: " + st.simState() + " ";
+                    text = prefix + st.simState() + " ";
                     bg = new Color(0x1E, 0x84, 0x49);
                 }
             } else {
-                text = " MARAFLOW SIM: OFFLINE ";
+                text = prefix + "OFFLINE ";
                 bg = new Color(0xD9, 0x26, 0x26);
             }
         } else {
@@ -1248,6 +1305,8 @@ public class MaraviewWindow extends JFrame {
         }
         connStatusLabel.setText(text);
         connStatusLabel.setBackground(bg);
+        designConnStatusLabel.setText(text);
+        designConnStatusLabel.setBackground(bg);
     }
 
     private void disposeAllCanvases() {
@@ -1608,6 +1667,7 @@ public class MaraviewWindow extends JFrame {
                     saveUserConfigQuietly();
                 }
                 int count = MflTagImporter.importIntoProject(selected, project);
+                reloadSlotMap();
                 refreshTagTable();
                 statusLabel.setText(" Imported " + count + " tags from " + selected.getName());
             } catch (IOException ex) {
@@ -1747,7 +1807,8 @@ public class MaraviewWindow extends JFrame {
                     tag.getName(),
                     tag.getDataType().name(),
                     tag.getSourceType().name(),
-                    tag.getFormattedValue(true)
+                    tag.getFormattedValue(true),
+                    tag.getRuntimeQuality().name()
             });
         }
     }

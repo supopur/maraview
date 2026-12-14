@@ -71,7 +71,7 @@ public final class MflTagImporter {
                 String tagName = imported.containsKey(name) ? pageName + "." + name : name;
                 ScadaTag tag = new ScadaTag(tagName, dt, TagSourceType.MFL_LINK);
                 tag.setMflOrigin(MflOrigin.ST_VARIABLE);
-                tag.setAddressOrRef(name);
+                tag.setAddressOrRef(pageName.isBlank() ? name : pageName + "." + name);
                 tag.setInitialValue(init);
                 tag.setDescription(desc.isEmpty() ? scope + " (" + pageName + ")" : desc);
                 tag.resetRuntimeToInitial();

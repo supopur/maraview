@@ -13,6 +13,14 @@ public interface PlcTagEndpoint {
 
     void writeOperand(String operandOrAddress, double value);
 
+    /**
+     * Writes an operand/slot and reports whether the write was accepted by the endpoint.
+     */
+    default boolean tryWriteOperand(String operandOrAddress, double value) {
+        writeOperand(operandOrAddress, value);
+        return isOnline();
+    }
+
     default Map<String, Double> readOperands(Collection<String> operandsOrAddresses) {
         Map<String, Double> out = new LinkedHashMap<>();
         if (operandsOrAddresses != null) {

@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * RuntimeTagProvider bridging ScadaTags to an external PlcTagEndpoint (such as Maraflow's
@@ -29,6 +30,7 @@ public class MaraflowBridgeTagProvider implements RuntimeTagProvider {
 
     private final PlcTagEndpoint endpoint;
     private volatile Executor writeExecutor;
+    private volatile Consumer<String> writeErrorListener;
     private final AtomicLong revision = new AtomicLong(0L);
     private final Set<String> lastChangedTagNames = new LinkedHashSet<>();
     private final Map<String, Double> extraPinValues = new ConcurrentHashMap<>();
@@ -54,6 +56,10 @@ public class MaraflowBridgeTagProvider implements RuntimeTagProvider {
         this.writeExecutor = writeExecutor;
     }
 
+    public void setWriteErrorListener(Consumer<String> writeErrorListener) {
+        this.writeErrorListener = writeErrorListener;
+    }
+
     @Override
     public double readTag(ScadaProject project, String tagName) {
         if (project == null || tagName == null) return 0.0;
@@ -67,29 +73,61 @@ public class MaraflowBridgeTagProvider implements RuntimeTagProvider {
         if (project == null || tagName == null) return;
         ScadaTag tag = project.getTag(tagName);
         if (tag == null) return;
-        tag.setRuntimeValue(value);
-        revision.incrementAndGet();
-        if (tag.getSourceType() != TagSourceType.INTERNAL && endpoint != null && endpoint.isOnline()) {
-            String ref = resolveEndpointRef(tag);
-            double runtimeVal = tag.getRuntimeValue();
+        if (tag.getSourceType() == TagSourceType.INTERNAL) {
+            tag.setRuntimeValue(value);
             tag.setRuntimeQuality(TagQuality.GOOD);
-            Executor exec = this.writeExecutor;
-            if (exec != null) {
-                exec.execute(() -> endpoint.writeOperand(ref, runtimeVal));
-            } else {
-                endpoint.writeOperand(ref, runtimeVal);
+            revision.incrementAndGet();
+            return;
+        }
+        if (endpoint == null || !endpoint.isOnline()) {
+            tag.setRuntimeQuality(TagQuality.DISCONNECTED);
+            revision.incrementAndGet();
+            notifyWriteError("Cannot write '" + tagName + "': PLC is offline");
+            return;
+        }
+        String ref = resolveEndpointRef(tag);
+        double converted = DataType.convertValue(value, DataType.FLOAT, tag.getDataType());
+        tag.setRuntimeValue(converted);
+        revision.incrementAndGet();
+        Runnable task = () -> {
+            boolean ok = endpoint.tryWriteOperand(ref, converted);
+            if (!ok && converted == 0.0) {
+                try {
+                    Thread.sleep(100L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                ok = endpoint.tryWriteOperand(ref, converted);
             }
+            if (!ok) {
+                tag.setRuntimeQuality(endpoint.isOnline() ? TagQuality.BAD : TagQuality.DISCONNECTED);
+                revision.incrementAndGet();
+                String detail = (endpoint instanceof MaraflowSimClient sc && !sc.getLastWriteError().isBlank())
+                        ? sc.getLastWriteError() : "PLC write failed";
+                notifyWriteError("Write '" + tagName + "' failed: " + detail);
+            }
+        };
+        Executor exec = this.writeExecutor;
+        if (exec != null) {
+            exec.execute(task);
+        } else {
+            task.run();
+        }
+    }
+
+    private void notifyWriteError(String message) {
+        Consumer<String> listener = this.writeErrorListener;
+        if (listener != null) {
+            listener.accept(message);
         }
     }
 
     /**
-     * Fetches external operand values from the endpoint; safe to call from a background thread.
+     * Collects external operand references from the project; call on the EDT before {@link #fetchSnapshot(Set)}.
      */
-    public Snapshot fetchSnapshot(ScadaProject project) {
-        if (project == null || endpoint == null) {
-            return new Snapshot(Map.of(), false);
-        }
+    public Set<String> collectRefs(ScadaProject project) {
         Set<String> refs = new LinkedHashSet<>();
+        if (project == null) return refs;
         for (ScadaTag tag : project.getTags().values()) {
             if (tag.getSourceType() != TagSourceType.INTERNAL) {
                 refs.add(resolveEndpointRef(tag));
@@ -103,17 +141,38 @@ public class MaraflowBridgeTagProvider implements RuntimeTagProvider {
                 }
             }
         }
+        return refs;
+    }
+
+    /**
+     * Fetches external operand values from the endpoint; safe to call from a background thread.
+     */
+    public Snapshot fetchSnapshot(ScadaProject project) {
+        if (project == null || endpoint == null) {
+            return new Snapshot(Map.of(), false);
+        }
+        return fetchSnapshot(collectRefs(project));
+    }
+
+    /**
+     * Fetches pre-collected external operand values from the endpoint; safe to call from a background thread.
+     */
+    public Snapshot fetchSnapshot(Set<String> refs) {
+        if (endpoint == null) {
+            return new Snapshot(Map.of(), false);
+        }
+        Set<String> safeRefs = (refs == null) ? Set.of() : refs;
         if (endpoint instanceof MaraflowSimClient simClient) {
-            Map<String, Double> values = simClient.pollStatusAndOperands(refs);
+            Map<String, Double> values = simClient.pollStatusAndOperands(safeRefs);
             return new Snapshot(values, simClient.isOnline());
         }
         if (!endpoint.isOnline()) {
             return new Snapshot(Map.of(), false);
         }
-        if (refs.isEmpty()) {
+        if (safeRefs.isEmpty()) {
             return new Snapshot(Map.of(), true);
         }
-        Map<String, Double> values = endpoint.readOperands(refs);
+        Map<String, Double> values = endpoint.readOperands(safeRefs);
         return new Snapshot(values, endpoint.isOnline());
     }
 
@@ -148,13 +207,20 @@ public class MaraflowBridgeTagProvider implements RuntimeTagProvider {
             boolean tagChanged = false;
             String ref = resolveEndpointRef(tag);
             Double val = values.get(ref);
-            if (val != null && isSignificantChange(tag, val)) {
-                tag.setRuntimeValue(val);
-                tagChanged = true;
-            }
-            if (tag.getRuntimeQuality() != TagQuality.GOOD) {
-                tag.setRuntimeQuality(TagQuality.GOOD);
-                tagChanged = true;
+            if (val != null) {
+                if (isSignificantChange(tag, val)) {
+                    tag.setRuntimeValue(val);
+                    tagChanged = true;
+                }
+                if (tag.getRuntimeQuality() != TagQuality.GOOD) {
+                    tag.setRuntimeQuality(TagQuality.GOOD);
+                    tagChanged = true;
+                }
+            } else {
+                if (tag.getRuntimeQuality() != TagQuality.BAD) {
+                    tag.setRuntimeQuality(TagQuality.BAD);
+                    tagChanged = true;
+                }
             }
             if (tagChanged) {
                 lastChangedTagNames.add(tag.getName());

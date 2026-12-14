@@ -1,6 +1,7 @@
 package cz.maramat.scada.tags;
 
 import cz.maramat.scada.model.CommSettings;
+import cz.maramat.scada.web.HmiSlotMap;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -71,6 +72,8 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
     private static final int CONNECT_TIMEOUT_MS = 3000;
     private static final int SO_TIMEOUT_MS = 2000;
     private static final long RECONNECT_COOLDOWN_MS = 1000L;
+    private static final long RECONNECT_MAX_COOLDOWN_MS = 15000L;
+    private static final int MAX_SLOT_READ_BATCH = 49;
 
     private final Object ioLock = new Object();
     private final Map<String, Double> cache = new ConcurrentHashMap<>();
@@ -79,11 +82,14 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
     private volatile int port = CommSettings.DEFAULT_MARAFLOW_SIM_PORT;
     private volatile int stationId = 1;
     private volatile String password = "admin";
+    private volatile HmiSlotMap slotMap = HmiSlotMap.empty();
     private volatile boolean connected = false;
     private volatile long lastConnectAttemptMs = 0L;
+    private volatile long reconnectCooldownMs = RECONNECT_COOLDOWN_MS;
     private volatile SimStatus lastStatus = SimStatus.offline("Not connected");
+    private volatile String lastWriteError = "";
 
-    private Socket socket;
+    private volatile Socket socket;
     private InputStream in;
     private OutputStream out;
     private int nextSeqId = 1;
@@ -111,11 +117,14 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
         int normalizedPort = (port <= 0 || port > 65535) ? CommSettings.DEFAULT_MARAFLOW_SIM_PORT : port;
         int normalizedStation = Math.max(0, Math.min(254, stationId));
         String normalizedPw = (password == null) ? "" : password;
+        boolean changed = !normalizedHost.equals(this.host)
+                || normalizedPort != this.port
+                || normalizedStation != this.stationId
+                || !normalizedPw.equals(this.password);
+        if (changed) {
+            abortActiveSocket();
+        }
         synchronized (ioLock) {
-            boolean changed = !normalizedHost.equals(this.host)
-                    || normalizedPort != this.port
-                    || normalizedStation != this.stationId
-                    || !normalizedPw.equals(this.password);
             this.host = normalizedHost;
             this.port = normalizedPort;
             this.stationId = normalizedStation;
@@ -123,8 +132,21 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
             if (changed) {
                 closeSocketLocked("Reconfigured");
                 this.lastConnectAttemptMs = 0L;
+                this.reconnectCooldownMs = RECONNECT_COOLDOWN_MS;
             }
         }
+    }
+
+    public void setSlotMap(HmiSlotMap slotMap) {
+        this.slotMap = (slotMap == null) ? HmiSlotMap.empty() : slotMap;
+    }
+
+    public HmiSlotMap getSlotMap() {
+        return slotMap;
+    }
+
+    public String getLastWriteError() {
+        return lastWriteError;
     }
 
     public String getHost() { return host; }
@@ -138,8 +160,18 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
     }
 
     public void disconnect() {
+        abortActiveSocket();
         synchronized (ioLock) {
             closeSocketLocked("Disconnected");
+            this.reconnectCooldownMs = RECONNECT_COOLDOWN_MS;
+        }
+    }
+
+    private void abortActiveSocket() {
+        connected = false;
+        Socket s = this.socket;
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) {}
         }
     }
 
@@ -153,7 +185,7 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
             return;
         }
         long now = System.currentTimeMillis();
-        if (now - lastConnectAttemptMs < RECONNECT_COOLDOWN_MS) {
+        if (now - lastConnectAttemptMs < reconnectCooldownMs) {
             throw new IOException(lastStatus.errorMessage().isBlank() ? "Reconnect cooldown" : lastStatus.errorMessage());
         }
         lastConnectAttemptMs = now;
@@ -170,12 +202,14 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
             this.supportsOperandBatch = true;
             this.connected = true;
             authenticateLocked();
+            this.reconnectCooldownMs = RECONNECT_COOLDOWN_MS;
         } catch (IOException ex) {
             try { s.close(); } catch (IOException ignored) {}
             this.socket = null;
             this.in = null;
             this.out = null;
             this.connected = false;
+            this.reconnectCooldownMs = Math.min(RECONNECT_MAX_COOLDOWN_MS, Math.max(RECONNECT_COOLDOWN_MS, this.reconnectCooldownMs * 2));
             this.lastStatus = SimStatus.offline(ex.getMessage());
             throw ex;
         }
@@ -217,9 +251,19 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
         byte[] pwBytes = password.getBytes(StandardCharsets.UTF_8);
         byte[] key = sha256Two(pwBytes, challenge);
         byte[] proof = sha256Two(key, challenge);
-        byte[] verify = transceiveLocked(OP_AUTH_VERIFY, proof, false);
+        final byte[] verify;
+        try {
+            verify = transceiveLocked(OP_AUTH_VERIFY, proof, false);
+        } catch (MaraProtErrorException ex) {
+            if (ex.status == 7) {
+                this.reconnectCooldownMs = 5000L;
+                throw new IOException("Authentication failed: invalid password");
+            }
+            throw ex;
+        }
         if (verify.length < 1 || verify[0] == 0) {
-            throw new IOException("Authentication failed");
+            this.reconnectCooldownMs = 5000L;
+            throw new IOException("Authentication failed: invalid password");
         }
         this.sessionKey = key;
         this.encryptEnabled = true;
@@ -269,6 +313,17 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
                 SimStatus status = new SimStatus(true, stateName, estop, 1.0, modelName, "");
                 lastStatus = status;
                 return status;
+            } catch (MaraProtErrorException ex) {
+                SimStatus errStatus = new SimStatus(
+                        connected,
+                        lastStatus.simState(),
+                        lastStatus.eStopActive(),
+                        lastStatus.speedMultiplier(),
+                        lastStatus.projectName(),
+                        ex.getMessage()
+                );
+                lastStatus = errStatus;
+                return errStatus;
             } catch (IOException ex) {
                 closeSocketLocked(ex.getMessage());
                 return lastStatus;
@@ -285,10 +340,21 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
                     case "START" -> CTRL_START;
                     case "PAUSE" -> CTRL_PAUSE;
                     case "ESTOP_RESET" -> CTRL_ESTOP_RESET;
-                    default -> CTRL_STOP;
+                    case "STOP" -> CTRL_STOP;
+                    default -> -1;
                 };
+                if (action < 0) {
+                    return new SimStatus(connected, lastStatus.simState(), lastStatus.eStopActive(),
+                            lastStatus.speedMultiplier(), lastStatus.projectName(), "Unknown command: " + cmd);
+                }
                 transceiveLocked(OP_VM_CONTROL, new byte[]{(byte) action}, encryptEnabled);
                 return refreshStatus();
+            } catch (MaraProtErrorException ex) {
+                String msg = (ex.status == 5 || ex.status == 6)
+                        ? "Command rejected by PLC (invalid state or no program loaded)"
+                        : ex.getMessage();
+                return new SimStatus(connected, lastStatus.simState(), lastStatus.eStopActive(),
+                        lastStatus.speedMultiplier(), lastStatus.projectName(), msg);
             } catch (IOException ex) {
                 closeSocketLocked(ex.getMessage());
                 return lastStatus;
@@ -344,12 +410,10 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
                 }
                 readSlotsLocked(keys, result);
                 return result;
+            } catch (MaraProtErrorException ex) {
+                return result;
             } catch (IOException ex) {
                 closeSocketLocked(ex.getMessage());
-                for (String key : keys) {
-                    Double cached = cache.get(key);
-                    if (cached != null) result.put(key, cached);
-                }
                 return result;
             }
         }
@@ -393,7 +457,7 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
         List<String> slotKeys = new ArrayList<>();
         List<Integer> slotIds = new ArrayList<>();
         for (String k : keys) {
-            int sid = parseSlotId(k);
+            int sid = resolveSlotId(k);
             if (sid >= 0) {
                 slotKeys.add(k);
                 slotIds.add(sid);
@@ -401,14 +465,22 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
         }
         int idx = 0;
         while (idx < slotIds.size()) {
-            int batchCount = Math.min(64, slotIds.size() - idx);
+            int batchCount = 0;
+            int estRespBytes = 2;
+            Map<Integer, List<String>> batchMap = new LinkedHashMap<>();
+            while (idx + batchCount < slotIds.size() && batchCount < MAX_SLOT_READ_BATCH) {
+                int sid = slotIds.get(idx + batchCount);
+                int type = (sid >>> SLOT_TYPE_SHIFT) & 0x3;
+                int entryBytes = 2 + slotByteSize(type);
+                if (batchCount > 0 && estRespBytes + entryBytes > 490) break;
+                estRespBytes += entryBytes;
+                batchMap.computeIfAbsent(sid, ignored -> new ArrayList<>()).add(slotKeys.get(idx + batchCount));
+                batchCount++;
+            }
             ByteBuffer req = ByteBuffer.allocate(2 + batchCount * 2).order(ByteOrder.LITTLE_ENDIAN);
             req.putShort((short) batchCount);
-            Map<Integer, String> batchMap = new LinkedHashMap<>();
             for (int i = 0; i < batchCount; i++) {
-                int sid = slotIds.get(idx + i);
-                req.putShort((short) sid);
-                batchMap.put(sid, slotKeys.get(idx + i));
+                req.putShort((short) (int) slotIds.get(idx + i));
             }
             idx += batchCount;
             byte[] resp = transceiveLocked(OP_SLOT_READ_BATCH, req.array(), encryptEnabled);
@@ -427,10 +499,12 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
                     case TYPE_FLOAT -> (double) bb.getFloat();
                     default -> 0.0;
                 };
-                String k = batchMap.get(sid);
-                if (k != null) {
-                    result.put(k, val);
-                    cache.put(k, val);
+                List<String> ks = batchMap.get(sid);
+                if (ks != null) {
+                    for (String k : ks) {
+                        result.put(k, val);
+                        cache.put(k, val);
+                    }
                 }
             }
         }
@@ -438,32 +512,44 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
 
     @Override
     public void writeOperand(String operandOrAddress, double value) {
-        if (operandOrAddress == null || operandOrAddress.isBlank()) return;
+        tryWriteOperand(operandOrAddress, value);
+    }
+
+    @Override
+    public boolean tryWriteOperand(String operandOrAddress, double value) {
+        if (operandOrAddress == null || operandOrAddress.isBlank()) return false;
         String key = operandOrAddress.trim();
-        cache.put(key, value);
         synchronized (ioLock) {
-            try {
-                ensureConnectedLocked();
-                if (supportsOperandBatch) {
-                    try {
-                        byte[] nameBytes = key.getBytes(StandardCharsets.UTF_8);
-                        ByteBuffer bb = ByteBuffer.allocate(2 + 2 + nameBytes.length + 8).order(ByteOrder.LITTLE_ENDIAN);
-                        bb.putShort((short) 1);
-                        bb.putShort((short) nameBytes.length);
-                        bb.put(nameBytes);
-                        bb.putDouble(value);
-                        transceiveLocked(OP_OPERAND_WRITE_BATCH, bb.array(), encryptEnabled);
-                        return;
-                    } catch (MaraProtErrorException ex) {
-                        if (ex.status == 2) {
-                            supportsOperandBatch = false;
-                        } else {
-                            throw ex;
+            boolean wasConnected = connected && socket != null && !socket.isClosed();
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    ensureConnectedLocked();
+                    if (supportsOperandBatch) {
+                        try {
+                            byte[] nameBytes = key.getBytes(StandardCharsets.UTF_8);
+                            ByteBuffer bb = ByteBuffer.allocate(2 + 2 + nameBytes.length + 8).order(ByteOrder.LITTLE_ENDIAN);
+                            bb.putShort((short) 1);
+                            bb.putShort((short) nameBytes.length);
+                            bb.put(nameBytes);
+                            bb.putDouble(value);
+                            transceiveLocked(OP_OPERAND_WRITE_BATCH, bb.array(), encryptEnabled);
+                            cache.put(key, value);
+                            lastWriteError = "";
+                            return true;
+                        } catch (MaraProtErrorException ex) {
+                            if (ex.status == 2) {
+                                supportsOperandBatch = false;
+                            } else {
+                                lastWriteError = ex.getMessage();
+                                return false;
+                            }
                         }
                     }
-                }
-                int sid = parseSlotId(key);
-                if (sid >= 0) {
+                    int sid = resolveSlotId(key);
+                    if (sid < 0) {
+                        lastWriteError = "No slot mapping for '" + key + "' (load .mfl.slots)";
+                        return false;
+                    }
                     int type = (sid >>> SLOT_TYPE_SHIFT) & 0x3;
                     int sz = slotByteSize(type);
                     ByteBuffer bb = ByteBuffer.allocate(4 + sz).order(ByteOrder.LITTLE_ENDIAN);
@@ -476,11 +562,30 @@ public class MaraflowSimClient implements PlcTagEndpoint, AutoCloseable {
                         case TYPE_FLOAT -> bb.putFloat((float) value);
                     }
                     transceiveLocked(OP_SLOT_WRITE_BATCH, bb.array(), encryptEnabled);
+                    cache.put(key, value);
+                    lastWriteError = "";
+                    return true;
+                } catch (MaraProtErrorException ex) {
+                    lastWriteError = ex.getMessage();
+                    return false;
+                } catch (IOException ex) {
+                    closeSocketLocked(ex.getMessage());
+                    lastWriteError = ex.getMessage() == null ? "I/O error" : ex.getMessage();
+                    if (!wasConnected || attempt > 0) {
+                        return false;
+                    }
+                    this.lastConnectAttemptMs = 0L;
+                    this.reconnectCooldownMs = RECONNECT_COOLDOWN_MS;
                 }
-            } catch (IOException ex) {
-                closeSocketLocked(ex.getMessage());
             }
+            return false;
         }
+    }
+
+    private int resolveSlotId(String key) {
+        if (key == null) return -1;
+        int sid = slotMap.resolve(key);
+        return sid >= 0 ? sid : parseSlotId(key);
     }
 
     private static int parseSlotId(String key) {

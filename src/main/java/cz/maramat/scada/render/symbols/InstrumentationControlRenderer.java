@@ -12,6 +12,7 @@ import cz.maramat.scada.render.SymbolLayerCache;
 import cz.maramat.scada.render.SymbolLayerCache.CacheKey;
 import cz.maramat.scada.tags.RuntimeTagProvider;
 import cz.maramat.scada.tags.ScadaTag;
+import cz.maramat.scada.tags.TagQuality;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
@@ -440,6 +441,9 @@ public final class InstrumentationControlRenderer implements EquipmentSymbolRend
             if (project == null || tags == null) return null;
             ScadaTag tag = project.getTag(name);
             if (tag == null) return null;
+            if (tag.getRuntimeQuality() == TagQuality.DISCONNECTED || tag.getRuntimeQuality() == TagQuality.BAD) {
+                return null;
+            }
             return TextTemplate.formatTag(tag, tags.readTag(project, name), decimals, unit,
                     name.equals(first) ? ownUnit : null);
         });

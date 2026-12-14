@@ -120,5 +120,18 @@ class RuntimeTagProviderTest {
         assertEquals(rev0 + 1, bridge.getRevision());
         assertEquals(20.00012, temp.getRuntimeValue());
         assertEquals(java.util.Set.of("T1"), bridge.getLastChangedTagNames());
+
+        // Missing value in online snapshot must be BAD, not GOOD (C1)
+        bridge.applySnapshot(project,
+                new MaraflowBridgeTagProvider.Snapshot(Map.of("Run", 1.0), true));
+        assertEquals(TagQuality.BAD, temp.getRuntimeQuality());
+        assertEquals(TagQuality.GOOD, run.getRuntimeQuality());
+
+        // Offline write must not silently mark GOOD and must notify error listener (H2)
+        java.util.List<String> errors = new java.util.ArrayList<>();
+        bridge.setWriteErrorListener(errors::add);
+        bridge.writeTag(project, "Run", 0.0);
+        assertFalse(errors.isEmpty());
+        assertEquals(TagQuality.DISCONNECTED, run.getRuntimeQuality());
     }
 }

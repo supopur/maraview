@@ -1,5 +1,6 @@
 package cz.maramat.scada.tags;
 
+import cz.maramat.scada.web.HmiSlotMap;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -192,6 +193,17 @@ class MaraflowSimClientTest {
 
                 client.writeOperand("INT:3", 123.0);
                 assertEquals(123, intSlots.get((1 << 14) | 3));
+                assertTrue(client.isOnline());
+
+                // C1: symbolic name resolved via HmiSlotMap
+                java.util.Properties p = new java.util.Properties();
+                p.setProperty("slot.MotorCmd", "INT:3");
+                client.setSlotMap(HmiSlotMap.fromProperties(p));
+                Map<String, Double> symRead = client.readOperands(List.of("MotorCmd"));
+                assertEquals(123.0, symRead.get("MotorCmd"));
+                assertTrue(client.tryWriteOperand("MotorCmd", 456.0));
+                assertEquals(456, intSlots.get((1 << 14) | 3));
+                assertFalse(client.tryWriteOperand("NoSuchTag", 1.0));
                 assertTrue(client.isOnline());
             } finally {
                 running.set(false);

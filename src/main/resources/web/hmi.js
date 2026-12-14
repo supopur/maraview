@@ -2,11 +2,12 @@
 // Minimal MaraProt v1 client over POST /api/mara.
 (() => {
 const OP = {INFO: 0x02, READ: 0x32, WRITE: 0x33};
-const POLL_MS = 400, BATCH = 49, PIN_IDLE_MS = 5 * 60000;
+const POLL_MS = 400, BATCH = 49, PIN_IDLE_MS = 5 * 60000, MIN_ENHANCED_VERSION = '1.2.1';
+const VM_STATES = ['STOPPED', 'RUNNING', 'PAUSED', 'FAULT', 'E-STOP', 'WATCH'];
 const SIZE = [1, 4, 8, 4];          // BOOL, INT, LONG, FLOAT (slot id bits 14..15)
 const $ = id => document.getElementById(id);
 const values = {};                  // slot id -> number
-let seq = 0, online = false, programOk = HMI.crc == null, pin = null, pinUsed = 0;
+let seq = 0, online = false, programOk = HMI.crc == null, noProgram = false, vmState = -1, pin = null, pinUsed = 0;
 let queue = Promise.resolve();
 
 function crc16(b, n) {
@@ -52,9 +53,13 @@ function send(op, payload, secret) {
 const slots = [...new Set(Object.values(HMI.tags).map(t => t.s))];
 
 async function checkProgram() {
-  if (HMI.crc == null) return;
   const info = await send(OP.INFO, []);
-  programOk = info.getUint32(12, true) === HMI.crc;
+  vmState = info.getUint8(11);
+  if (HMI.crc != null) {
+    const crc = info.getUint32(12, true);
+    noProgram = crc === 0;
+    programOk = crc === HMI.crc;
+  }
 }
 
 async function readAll() {
@@ -266,9 +271,13 @@ function arc(cx, cy, r, a0, a1) {
 
 let render = function () {
   document.body.classList.toggle('stale', !live());
-  $('conn').textContent = online ? 'online' : 'offline';
+  const stLabel = vmState >= 0 && VM_STATES[vmState] ? ' · ' + VM_STATES[vmState] : '';
+  $('conn').textContent = online ? 'online' + stLabel : 'offline';
   const msg = !online ? 'No communication with the PLC.'
-      : !programOk ? 'PLC program has changed. Redeploy the HMI from Maraview.' : '';
+      : noProgram ? 'No program loaded on the PLC.'
+      : !programOk ? 'PLC program has changed. Redeploy the HMI from Maraview.'
+      : vmState === 4 ? 'PLC is in E-STOP.'
+      : vmState === 3 ? 'PLC is in FAULT.' : '';
   $('banner').textContent = msg;
   $('banner').hidden = !msg;
   for (const b of HMI.bind) {
@@ -330,7 +339,9 @@ async function unlock() {
   return pin != null;
 }
 
-async function write(name, value) {
+async function write(name, value, opts) {
+  const retries = (opts && opts.retries) || 0;
+  const silent = Boolean(opts && opts.silent);
   const slot = HMI.tags[name].s, type = slot >> 14;
   const req = new Uint8Array(4 + SIZE[type]), v = new DataView(req.buffer);
   v.setUint16(0, 1, true);
@@ -339,17 +350,30 @@ async function write(name, value) {
   else if (type === 1) v.setInt32(4, Math.round(value), true);
   else if (type === 2) v.setBigInt64(4, BigInt(Math.round(value)), true);
   else v.setFloat32(4, value, true);
-  try {
-    await checkProgram();            // never write by slot number into a different program
-    if (!programOk) throw new Error('PLC program has changed');
-    const r = await send(OP.WRITE, req, pin);
-    if (r.getUint16(0, true) !== 1) throw new Error('write rejected');
-    values[slot] = value;
-    pinUsed = Date.now();
-    render();
-  } catch (e) {
-    if (e.message === 'auth') pin = null;
-    await ask(e.message === 'auth' ? 'Wrong PIN (or locked for 10 s).' : 'Write failed: ' + e.message);
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      await checkProgram();            // never write by slot number into a different program
+      if (!programOk) throw new Error(noProgram ? 'No program loaded on PLC' : 'PLC program has changed');
+      const r = await send(OP.WRITE, req, pin);
+      if (r.getUint16(0, true) !== 1) throw new Error('write rejected');
+      values[slot] = value;
+      pinUsed = Date.now();
+      render();
+      return;
+    } catch (e) {
+      lastErr = e;
+      if (e.message === 'auth') {
+        pin = null;
+        break;
+      }
+      if (attempt < retries) {
+        await new Promise(r => setTimeout(r, 150));
+      }
+    }
+  }
+  if (!silent && lastErr) {
+    await ask(lastErr.message === 'auth' ? 'Wrong PIN (or locked for 10 s).' : 'Write failed: ' + lastErr.message);
   }
 }
 
@@ -363,6 +387,19 @@ async function operate(action, tag, name, spec) {
     if (text == null || text.trim() === '') return;
     next = Number(text.replace(',', '.'));
     if (!Number.isFinite(next)) return;
+    const type = HMI.tags[tag].s >> 14;
+    if (type === 1 && (next < -2147483648 || next > 2147483647)) {
+      await ask('Value out of range for INT.');
+      return;
+    }
+    if (type === 2 && !Number.isSafeInteger(Math.round(next))) {
+      await ask('Value out of range for LONG.');
+      return;
+    }
+    if (type === 3 && !Number.isFinite(Math.fround(next))) {
+      await ask('Value out of range for FLOAT.');
+      return;
+    }
     if (spec && spec.min !== undefined && (next < spec.min || next > spec.max)) {
       await ask(`Value must be between ${spec.min} and ${spec.max}.`);
       return;
@@ -377,19 +414,26 @@ async function operate(action, tag, name, spec) {
 // Momentary button: attach() wires pointer events on any element; the first press only unlocks.
 function momentary(el, tag) {
   let held = false;
-  const release = () => { if (held) { held = false; write(tag, 0); } };
+  const release = () => {
+    if (held) {
+      held = false;
+      write(tag, 0, {retries: 2});
+    }
+  };
   el.addEventListener('pointerdown', async e => {
     if (!live()) return;
     // The first press only unlocks: the release would be lost while the dialog is open.
     if (pin == null || Date.now() - pinUsed >= PIN_IDLE_MS) { await unlock(); return; }
     el.setPointerCapture(e.pointerId);
     held = true;
-    write(tag, 1);
+    write(tag, 1, {silent: true});
   });
   el.addEventListener('pointerup', release);
   el.addEventListener('pointercancel', release);
   el.addEventListener('lostpointercapture', release);
   addEventListener('blur', release);
+  addEventListener('pagehide', release);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
 }
 
 // Slider: drag along the track; values are sent one at a time while dragging and once more on release.
@@ -473,12 +517,28 @@ const host = {
 const baseRender = render;
 render = () => { baseRender(); for (const fn of listeners) { try { fn(); } catch (e) { console.error(e); } } };
 
+function compareSemver(a, b) {
+  const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
 async function enhance() {
   const E = HMI.enhanced;
   try {
-    const manifest = await (await fetch(E.url + '/manifest.json', {cache: 'no-cache', signal: AbortSignal.timeout(4000)})).json();
-    if (!/^\d+\.\d+\.\d+$/.test(manifest.version) || !/^[\w.-]+\.js$/.test(manifest.bundle) || manifest.api > host.api) return;
-    const res = await fetch(E.url + '/' + manifest.bundle, {signal: AbortSignal.timeout(15000)});
+    const manifest = await (await fetch(E.url + '/manifest.json', {
+      cache: 'no-cache',
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(4000)
+    })).json();
+    if (!/^\d+\.\d+\.\d+$/.test(manifest.version) || !/^[\w.-]+\.js$/.test(manifest.bundle)
+        || manifest.api > host.api || compareSemver(manifest.version, MIN_ENHANCED_VERSION) < 0) return;
+    const res = await fetch(E.url + '/' + manifest.bundle, {
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(15000)
+    });
     if (!res.ok) return;
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (!HMI_VERIFY.verifyBundle(bytes, manifest.version, manifest.sig, E.key)) {

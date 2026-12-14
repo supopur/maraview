@@ -20,6 +20,7 @@ public final class HmiSlotMap {
 
     public static final String FILE_SUFFIX = ".slots";
     private static final String[] TYPES = {"BOOL", "INT", "LONG", "FLOAT"};
+    private static final int[] MAX_SLOTS = {2048, 1024, 256, 1024};
 
     private final Map<String, Integer> slots;
     private final Long programCrc32;
@@ -110,7 +111,7 @@ public final class HmiSlotMap {
             if (!TYPES[type].equals(prefix)) continue;
             try {
                 int idx = Integer.parseInt(text.substring(colon + 1).trim());
-                return (idx < 0 || idx > 0x3FFF) ? -1 : (type << 14) | idx;
+                return (idx < 0 || idx >= MAX_SLOTS[type]) ? -1 : (type << 14) | idx;
             } catch (NumberFormatException e) {
                 return -1;
             }

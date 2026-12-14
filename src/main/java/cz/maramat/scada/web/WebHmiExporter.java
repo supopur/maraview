@@ -104,6 +104,10 @@ public final class WebHmiExporter {
             index++;
         }
 
+        if (slotMap.programCrc32() == null && !tags.isEmpty()) {
+            warnings.add("No .mfl.slots CRC32: the Web HMI cannot verify that the PLC program matches.");
+        }
+
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("crc", slotMap.programCrc32());
         data.put("tags", tags);
@@ -121,6 +125,7 @@ public final class WebHmiExporter {
 
         String html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
                 + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                + "<meta name=\"referrer\" content=\"no-referrer\">"
                 + "<title>" + esc(project.getProjectName()) + "</title><style>" + resource("hmi.css") + "</style></head><body>"
                 + "<header><b>" + esc(project.getProjectName()) + "</b><nav>" + tabs + "</nav>"
                 // Filled and shown by the script when the project has trend charts.

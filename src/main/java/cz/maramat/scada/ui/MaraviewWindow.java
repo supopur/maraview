@@ -1577,18 +1577,32 @@ public class MaraviewWindow extends JFrame {
         if (result == null) return;
         JTextField hostField = new JTextField(project.getCommSettings().getHost(), 18);
         JPasswordField pinField = new JPasswordField(18);
-        Object[] form = {"PLC address:", hostField, "PLC password / PIN:", pinField,
-                "Size: " + result.gzip().length + " B. The PLC VM pauses for 1-2 s while flash is erased."};
+        Object[] form = {"PLC address:", hostField, "PLC admin password / PIN:", pinField,
+                "Size: " + result.gzip().length + " B. The PLC forces safe outputs and stops motion axes while flash is erased."};
         if (JOptionPane.showConfirmDialog(this, form, "Deploy Web HMI to PLC",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) {
             return;
         }
         String host = hostField.getText().trim();
         String pin = new String(pinField.getPassword());
+        Long expectedCrc = null;
+        try {
+            expectedCrc = HmiSlotMap.forMfl(project.getLinkedMflPath()).programCrc32();
+        } catch (IOException ignored) {
+        }
+        final Long slotMapCrc = expectedCrc;
         statusLabel.setText(" Deploying Web HMI to " + host + "...");
         new SwingWorker<Void, Void>() {
             @Override
             protected Void doInBackground() throws Exception {
+                if (slotMapCrc != null) {
+                    Long plcCrc = WebHmiDeployer.queryProgramCrc32(host, 80);
+                    if (plcCrc != null && !plcCrc.equals(slotMapCrc)) {
+                        throw new IOException("PLC program CRC (0x" + Long.toHexString(plcCrc)
+                                + ") does not match .mfl.slots CRC (0x" + Long.toHexString(slotMapCrc)
+                                + "). Upload the program from MaraFlow first.");
+                    }
+                }
                 WebHmiDeployer.deploy(host, 80, pin, result.gzip());
                 return null;
             }

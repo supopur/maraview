@@ -12,4 +12,4 @@ scp -q "$here"/dist/v1/symbols/*.json "$host:$dir/www/v1/symbols/"
 # bundles first, manifest last: the manifest must never point at a file that is not there yet
 scp $(ls "$here"/dist/v1/enhanced-*.js) "$host:$dir/www/v1/"
 scp "$here/dist/v1/manifest.json" "$host:$dir/www/v1/"
-ssh "$host" "cd $dir && docker compose up -d && docker compose ps"
+ssh "$host" "cd $dir && docker compose up -d && (docker compose exec -T nginx nginx -s reload || docker compose restart) && docker compose ps"

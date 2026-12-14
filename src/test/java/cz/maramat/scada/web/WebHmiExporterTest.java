@@ -212,4 +212,29 @@ class WebHmiExporterTest {
         assertTrue(r.warnings().stream().anyMatch(w -> w.contains("placeholder 3")), r.warnings().toString());
         assertEquals(1, r.warnings().size(), r.warnings().toString());
     }
+
+    @Test
+    void enforcesFirmwareSlotLimitsWarnsWithoutCrcAndSetsNoReferrer() throws Exception {
+        HmiSlotMap empty = HmiSlotMap.empty();
+        assertEquals(-1, empty.resolve("LONG:300"));
+        assertEquals((2 << 14) | 255, empty.resolve("LONG:255"));
+        assertEquals(-1, empty.resolve("BOOL:2048"));
+        assertEquals(-1, empty.resolve("INT:1024"));
+        assertEquals(-1, empty.resolve("FLOAT:1024"));
+
+        ScadaSymbolInstance lamp = new ScadaSymbolInstance("PilotLamp", "L1", 2, 2, 4, 4);
+        lamp.getTagBindings().put("RunTag", "BOOL:0");
+        ScadaProject proj = new ScadaProject();
+        proj.getScreens().clear();
+        ScadaScreen scr = new ScadaScreen();
+        scr.getSymbols().add(lamp);
+        proj.getScreens().add(scr);
+        ScadaTag t = new ScadaTag("BOOL:0", DataType.BOOL, TagSourceType.MFL_LINK);
+        t.setAddressOrRef("BOOL:0");
+        proj.putTag(t);
+
+        WebHmiExporter.Result res = WebHmiExporter.export(proj, empty);
+        assertTrue(res.html().contains("name=\"referrer\" content=\"no-referrer\""));
+        assertTrue(res.warnings().stream().anyMatch(w -> w.contains("CRC32")));
+    }
 }

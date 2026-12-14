@@ -11,6 +11,14 @@
 #   cdn/updates/release-wizard.sh              interactive
 #   DRY_RUN=1 cdn/updates/release-wizard.sh    checks and plan only: changes, pushes and publishes nothing
 #
+# Non-interactive (scripts, CI, AI agents): any --release turns every prompt off.
+#   cdn/updates/release-wizard.sh --release fw=patch --notes fw="Oprava čtení DS18B20" --yes
+#   --release P=V       release product P (flow, view, fw) as V: patch, minor, major, x.y.z, or resume
+#                       (finish the version that is already tagged); repeat for more products
+#   --notes P=TEXT      release notes for P, shown in the update offer
+#   --notes-file P=F    the same, read from file F
+#   --yes               go ahead; without it the run stops after the plan, as with DRY_RUN=1
+#
 # Repositories: this one (maraview), MARAFLOW_DIR (default: mmaraflow next to this repo) and FW_DIR
 # (default: ~/CLionProjects/F407PLC). Needs git, node, curl and rsync. DMGs need JDK 21 (MaraFlow) or 25
 # (Maraview) and Maven (on PATH or inside IntelliJ IDEA); the firmware needs cmake and arm-none-eabi-gcc.
@@ -26,6 +34,8 @@ CHANNEL_URL="${UPDATES_URL:-https://hmicdn.maramat.cz/updates/manifest.json}"
 CHANNEL_BASE="${CHANNEL_URL%/manifest.json}"
 SIGNING_KEY="$HOME/.maramat/update-signing.pem"
 DRY_RUN="${DRY_RUN:-0}"
+NONINTERACTIVE=0
+ASSUME_YES=0
 CI_TIMEOUT_MIN="${CI_TIMEOUT_MIN:-40}"
 PRODUCTS="flow view fw"
 
@@ -39,7 +49,10 @@ step() { printf '\n%s==> %s%s\n' "$B$BLU" "$*" "$R"; }
 ok()   { printf '  %s✓%s %s\n' "$GRN" "$R" "$*"; }
 warn() { printf '  %s!%s %s\n' "$YEL" "$R" "$*"; }
 die()  { printf '\n%sChyba:%s %s\n' "$B$RED" "$R" "$*" >&2; exit 1; }
-ask()  { local a=''; read -r -p "$1" a || true; printf '%s' "$a"; }
+ask()  {
+    [ "$NONINTERACTIVE" = 1 ] && die "neinteraktivní běh se nesmí ptát: $1"
+    local a=''; read -r -p "$1" a || true; printf '%s' "$a"
+}
 confirm() { case "$(ask "$1 [a/N] ")" in a|A|ano|Ano|y|Y|yes) return 0 ;; *) return 1 ;; esac; }
 
 # ---- products: flow = MaraFlow, view = Maraview, fw = Duino-S firmware
@@ -50,6 +63,7 @@ p_release() { case $1 in flow) echo maraflow ;; view) echo maraview ;; fw) echo 
 p_app()     { case $1 in flow) echo MaraFlow ;; view) echo Maraview ;; esac; }
 p_jdk()     { case $1 in flow) echo 21 ;; view) echo 25 ;; esac; }
 is_app()    { [ "$1" != fw ]; }
+p_key()     { case $1 in flow|maraflow) echo flow ;; view|maraview) echo view ;; fw|firmware) echo fw ;; esac; }
 
 # per-product state: get k field / set k field value
 get() { local n="S_$1_$2"; printf '%s' "${!n-}"; }
@@ -200,23 +214,35 @@ choose_version() {
 
     say ""
     say "${B}$(p_name "$k")${R}  (v repu $repo, na kanálu ${chan:-nic})"
-    [ -n "$unfinished" ] && say "  0) dokončit rozpracované vydání $unfinished (tag v$unfinished už existuje)"
-    say "  1) $p1   opravy"
-    say "  2) $p2   nové funkce"
-    say "  3) $p3   velká změna"
-    say "  4) jiná verze"
-    while :; do
-        choice=$(ask "  Volba [$([ -n "$unfinished" ] && echo 0 || echo 1)]: ")
-        [ -z "$choice" ] && { [ -n "$unfinished" ] && choice=0 || choice=1; }
+    if [ "$NONINTERACTIVE" = 1 ]; then
+        choice=$(get "$k" spec)
         case $choice in
-            0) [ -n "$unfinished" ] && { v=$unfinished; break; } ;;
-            1) v=$p1; break ;;
-            2) v=$p2; break ;;
-            3) v=$p3; break ;;
-            4) v=$(ask "  Verze (x.y.z): "); is_version "$v" && break; say "  To není verze ve tvaru x.y.z." ; continue ;;
+            resume) [ -n "$unfinished" ] || die "$(p_name "$k"): žádné rozpracované vydání k dokončení"; v=$unfinished ;;
+            patch) v=$p1 ;;
+            minor) v=$p2 ;;
+            major) v=$p3 ;;
+            *) is_version "$choice" || die "$(p_name "$k"): '$choice' není patch, minor, major, resume ani x.y.z"; v=$choice ;;
         esac
-        say "  Neplatná volba."
-    done
+        say "  verze $v"
+    else
+        [ -n "$unfinished" ] && say "  0) dokončit rozpracované vydání $unfinished (tag v$unfinished už existuje)"
+        say "  1) $p1   opravy"
+        say "  2) $p2   nové funkce"
+        say "  3) $p3   velká změna"
+        say "  4) jiná verze"
+        while :; do
+            choice=$(ask "  Volba [$([ -n "$unfinished" ] && echo 0 || echo 1)]: ")
+            [ -z "$choice" ] && { [ -n "$unfinished" ] && choice=0 || choice=1; }
+            case $choice in
+                0) [ -n "$unfinished" ] && { v=$unfinished; break; } ;;
+                1) v=$p1; break ;;
+                2) v=$p2; break ;;
+                3) v=$p3; break ;;
+                4) v=$(ask "  Verze (x.y.z): "); is_version "$v" && break; say "  To není verze ve tvaru x.y.z." ; continue ;;
+            esac
+            say "  Neplatná volba."
+        done
+    fi
     if [ "$k" = fw ]; then
         local IFS=.; local -a parts
         read -r -a parts <<<"$v"
@@ -381,9 +407,61 @@ stage() { # k, target, file: sign one file into the local channel (cdn/dist/upda
     quiet "$(p_name "$k") $v $target podepsán do kanálu" node "$HERE/release.mjs" "${args[@]}"
 }
 
+# ---- command line (non-interactive mode)
+usage() {
+    sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p;}' "${BASH_SOURCE[0]}"
+}
+
+ARG_SEL=''
+parse_args() {
+    local arg val k
+    while [ $# -gt 0 ]; do
+        arg=$1
+        case $arg in
+            --release|--notes|--notes-file)
+                [ $# -ge 2 ] || die "$arg potřebuje hodnotu P=..."
+                val=$2; shift ;;
+            --release=*|--notes=*|--notes-file=*)
+                val=${arg#*=}; arg=${arg%%=*} ;;
+        esac
+        case $arg in
+            --release|--notes|--notes-file)
+                case $val in *=*) ;; *) die "$arg: čekám P=hodnota, ne '$val'" ;; esac
+                k=$(p_key "${val%%=*}")
+                [ -n "$k" ] || die "$arg: neznámý produkt '${val%%=*}' (flow, view, fw)"
+                val=${val#*=}
+                case $arg in
+                    --release)
+                        [ -n "$val" ] || die "--release $k=: chybí verze"
+                        set_ "$k" spec "$val"
+                        case " $ARG_SEL " in *" $k "*) ;; *) ARG_SEL="$ARG_SEL $k" ;; esac ;;
+                    --notes) set_ "$k" notes "$val" ;;
+                    --notes-file)
+                        [ -f "$val" ] || die "--notes-file: soubor $val neexistuje"
+                        set_ "$k" notes "$(cat "$val")" ;;
+                esac ;;
+            --yes|-y) ASSUME_YES=1 ;;
+            -h|--help) usage; exit 0 ;;
+            *) die "neznámý přepínač $arg (nápověda: --help)" ;;
+        esac
+        shift
+    done
+    if [ -n "$ARG_SEL" ]; then
+        NONINTERACTIVE=1
+    elif [ "$ASSUME_YES" = 1 ]; then
+        die "--yes bez --release: řekni, co vydat (např. --release fw=patch)"
+    fi
+    for k in $PRODUCTS; do
+        if [ -n "$(get "$k" notes)" ] && [ -z "$(get "$k" spec)" ]; then
+            die "poznámky pro $k bez --release $k=..."
+        fi
+    done
+}
+
 # ---- main
 main() {
     local k sel='' choice planned=0 n
+    parse_args "$@"
     say "${B}Maramat: vydání nové verze${R}$([ "$DRY_RUN" = 1 ] && printf '  %s(nanečisto: nic se nezmění)%s' "$YEL" "$R")"
     check_tools
     load_channel
@@ -395,11 +473,15 @@ main() {
         printf '  %d) %-18s %-10s %s\n' "$n" "$(p_name "$k")" "$(repo_version "$k" 2>/dev/null || echo '?')" "$(channel_version "$k")"
         n=$((n + 1))
     done
-    choice=$(ask $'\nCo vydat? (např. 1, nebo 1 3; Enter = nic): ')
-    for n in $(printf '%s' "$choice" | tr ',' ' '); do
-        case $n in 1) k=flow ;; 2) k=view ;; 3) k=fw ;; *) die "neznámá volba $n" ;; esac
-        case " $sel " in *" $k "*) ;; *) sel="$sel $k" ;; esac
-    done
+    if [ "$NONINTERACTIVE" = 1 ]; then
+        sel=$ARG_SEL
+    else
+        choice=$(ask $'\nCo vydat? (např. 1, nebo 1 3; Enter = nic): ')
+        for n in $(printf '%s' "$choice" | tr ',' ' '); do
+            case $n in 1) k=flow ;; 2) k=view ;; 3) k=fw ;; *) die "neznámá volba $n" ;; esac
+            case " $sel " in *" $k "*) ;; *) sel="$sel $k" ;; esac
+        done
+    fi
     [ -n "$sel" ] || { say "Nic nevydáno."; exit 0; }
 
     step "Kontrola repozitářů"
@@ -407,7 +489,7 @@ main() {
 
     for k in $sel; do
         choose_version "$k"
-        [ "$(get "$k" mode)" = new ] && read_notes "$k"
+        if [ "$(get "$k" mode)" = new ] && [ "$NONINTERACTIVE" != 1 ]; then read_notes "$k"; fi
     done
 
     step "Plán"
@@ -428,7 +510,11 @@ main() {
     say "  potom podepsání do kanálu a publikace na ${CHANNEL_BASE#https://}"
     [ "$planned" = 1 ] || exit 0
     if [ "$DRY_RUN" = 1 ]; then say ""; say "Nanečisto: tady by se pokračovalo. Nic se nezměnilo."; exit 0; fi
-    confirm $'\nVydat?' || { say "Zrušeno, nic se nezměnilo."; exit 0; }
+    if [ "$NONINTERACTIVE" = 1 ]; then
+        [ "$ASSUME_YES" = 1 ] || { say ""; say "Bez --yes jen plán. Nic se nezměnilo."; exit 0; }
+    else
+        confirm $'\nVydat?' || { say "Zrušeno, nic se nezměnilo."; exit 0; }
+    fi
 
     WORK=$(mktemp -d "${TMPDIR:-/tmp}/maramat-release.XXXXXX")
 

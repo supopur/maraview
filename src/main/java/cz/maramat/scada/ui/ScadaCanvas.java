@@ -2417,7 +2417,10 @@ public class ScadaCanvas extends JComponent implements Scrollable {
     }
 
     private void installKeyBindings() {
-        int menuMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        // Headless (CI, tests) has no menu shortcut key: fall back to Ctrl.
+        int menuMask = java.awt.GraphicsEnvironment.isHeadless()
+                ? java.awt.event.InputEvent.CTRL_DOWN_MASK
+                : Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
         getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_R, 0), "rotate90");
         getActionMap().put("rotate90", new AbstractAction() {
             @Override
@@ -2679,6 +2682,9 @@ public class ScadaCanvas extends JComponent implements Scrollable {
     }
 
     private void setupDropTarget() {
+        if (java.awt.GraphicsEnvironment.isHeadless()) {
+            return;   // no drag and drop without a display (CI, tests)
+        }
         new DropTarget(this, DnDConstants.ACTION_COPY, new DropTargetAdapter() {
             @Override
             public void drop(DropTargetDropEvent dtde) {

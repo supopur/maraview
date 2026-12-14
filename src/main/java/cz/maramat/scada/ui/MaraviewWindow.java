@@ -290,6 +290,7 @@ public class MaraviewWindow extends JFrame {
 
         JPanel northStack = new JPanel(new BorderLayout());
         northStack.add(topBarHost, BorderLayout.NORTH);
+        alarmBanner.setFlashEnabled(this.userConfig.isAlarmFlashEnabled());
         alarmBanner.setVisible(this.userConfig.isShowAlarmBanner());
         northStack.add(alarmBanner, BorderLayout.SOUTH);
 
@@ -344,9 +345,6 @@ public class MaraviewWindow extends JFrame {
             updateSimUiState(SimState.STOPPED);
             if (startInOperatorMode) {
                 setOperatorMode(true);
-                if (this.userConfig.isAutoStartSimulationInOperatorMode()) {
-                    onSimPlay();
-                }
             }
         } else {
             showHomeScreen();
@@ -922,14 +920,26 @@ public class MaraviewWindow extends JFrame {
 
     public void onSimPlay() {
         if (isMaraflowSimMode()) {
+            MaraflowSimClient.SimStatus cur = maraflowSimClient.getLastStatus();
+            if (cur.online() && (cur.eStopActive()
+                    || "FAULT".equalsIgnoreCase(cur.simState())
+                    || "ESTOP".equalsIgnoreCase(cur.simState()))) {
+                JOptionPane.showMessageDialog(this,
+                        "Cannot start PLC while in " + (cur.eStopActive() ? "E-STOP" : cur.simState()) + " state.",
+                        "Start Blocked", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
             simPollExecutor.submit(() -> {
-                boolean ok = maraflowSimClient.startSimulation();
+                MaraflowSimClient.SimStatus st = maraflowSimClient.sendCommand("START");
+                boolean ok = st.online() && (st.errorMessage() == null || st.errorMessage().isBlank());
                 SwingUtilities.invokeLater(() -> {
                     if (ok) {
                         updateSimUiState(SimState.RUNNING);
-                        statusLabel.setText(" Maraflow Simulation Running");
+                        statusLabel.setText(" PLC / Simulation Running");
+                    } else if (st.online() && st.errorMessage() != null && !st.errorMessage().isBlank()) {
+                        statusLabel.setText(" Start rejected: " + st.errorMessage());
                     } else {
-                        statusLabel.setText(" Maraflow Simulator Offline (cannot start)");
+                        statusLabel.setText(" PLC / Simulator Offline (cannot start)");
                     }
                     updateConnectionBadge();
                 });
@@ -963,6 +973,13 @@ public class MaraviewWindow extends JFrame {
 
     public void onSimStop() {
         if (isMaraflowSimMode()) {
+            int confirm = JOptionPane.showConfirmDialog(this,
+                    "Stop the PLC / Simulation?\nOn a physical PLC, stopping resets VM memory.",
+                    "Confirm Stop", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (confirm != JOptionPane.YES_OPTION) {
+                updateSimUiState(currentSimState);
+                return;
+            }
             final ScadaProject targetProject = this.project;
             final boolean useBridge = (tagProvider == maraflowTagProvider);
             final java.util.Set<String> refs = (useBridge && targetProject != null)
@@ -1005,6 +1022,7 @@ public class MaraviewWindow extends JFrame {
         if (c != null && !c.isOperatorMode() && c.getUndoManager().undo(c.getScreen())) {
             c.markDirty();
             c.repaint();
+            inspectorPanel.refresh();
             updateUndoRedoButtons();
         }
     }
@@ -1014,6 +1032,7 @@ public class MaraviewWindow extends JFrame {
         if (c != null && !c.isOperatorMode() && c.getUndoManager().redo(c.getScreen())) {
             c.markDirty();
             c.repaint();
+            inspectorPanel.refresh();
             updateUndoRedoButtons();
         }
     }
@@ -1061,6 +1080,7 @@ public class MaraviewWindow extends JFrame {
         }
         refreshTagTable();
         alarmBanner.refresh(System.currentTimeMillis());
+        invalidateAllCanvasFlowCaches();
     }
 
     private void resetAllIoAndStates() {
@@ -1078,13 +1098,24 @@ public class MaraviewWindow extends JFrame {
         }
         refreshTagTable();
         alarmBanner.refresh(System.currentTimeMillis());
+        invalidateAllCanvasFlowCaches();
+    }
+
+    private void invalidateAllCanvasFlowCaches() {
+        for (int i = 0; i < screenTabs.getTabCount(); i++) {
+            if (screenTabs.getComponentAt(i) instanceof JScrollPane sp
+                    && sp.getViewport().getView() instanceof ScadaCanvas c) {
+                c.invalidateFlowCache();
+            }
+        }
     }
 
     private void updateSimUiState(SimState state) {
         this.currentSimState = state;
         boolean running = (state == SimState.RUNNING);
+        String target = isMaraflowSimMode() ? "PLC / Simulation" : "Simulation";
         playPauseBtn.setIcon(running ? ScadaVectorIcons.pauseIcon() : ScadaVectorIcons.playIcon());
-        playPauseBtn.setToolTipText(running ? "Pause Simulation" : (state == SimState.PAUSED ? "Resume Simulation" : "Play Simulation"));
+        playPauseBtn.setToolTipText(running ? "Pause " + target : (state == SimState.PAUSED ? "Resume " + target : "Start " + target));
         stopBtn.setEnabled(state != SimState.STOPPED);
         if (stepBtn != null) {
             stepBtn.setEnabled(!isMaraflowSimMode());
@@ -1105,6 +1136,8 @@ public class MaraviewWindow extends JFrame {
         }
         this.projectOpen = false;
         maraflowSimClient.disconnect();
+        alarmEngine.clear();
+        alarmBanner.refresh(System.currentTimeMillis());
         disposeAllCanvases();
         cz.maramat.scada.render.GraphicElementRenderer.clearImageCache();
         cz.maramat.scada.render.symbols.InstrumentationControlRenderer.clearTrendBuffers();
@@ -1128,6 +1161,8 @@ public class MaraviewWindow extends JFrame {
         cz.maramat.scada.render.symbols.InstrumentationControlRenderer.clearTrendBuffers();
         this.project = newProject;
         this.projectOpen = true;
+        alarmEngine.clear();
+        alarmBanner.refresh(System.currentTimeMillis());
         updateProjectControlsEnabled();
         applyCommunicationSettings();
         screenTabs.removeAll();
@@ -1356,7 +1391,9 @@ public class MaraviewWindow extends JFrame {
         }
         if (!opMode) {
             mainSplit.setDividerLocation(userConfig.getLeftDockWidth());
-        } else if (userConfig.isAutoStartSimulationInOperatorMode() && currentSimState != SimState.RUNNING) {
+        } else if (!isMaraflowSimMode()
+                && userConfig.isAutoStartSimulationInOperatorMode()
+                && currentSimState == SimState.STOPPED) {
             onSimPlay();
         }
         for (int i = 0; i < screenTabs.getTabCount(); i++) {
@@ -1668,6 +1705,7 @@ public class MaraviewWindow extends JFrame {
                 }
                 int count = MflTagImporter.importIntoProject(selected, project);
                 reloadSlotMap();
+                invalidateAllCanvasFlowCaches();
                 refreshTagTable();
                 statusLabel.setText(" Imported " + count + " tags from " + selected.getName());
             } catch (IOException ex) {

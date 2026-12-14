@@ -164,6 +164,7 @@ public final class TextTemplate {
 
     /** One tag value as text: BOOL is ON/OFF, FLOAT one decimal, INT/LONG whole numbers, unless decimals is given. */
     public static String formatTag(ScadaTag tag, double value, int decimals, boolean withUnit, String unitOverride) {
+        if (!Double.isFinite(value)) return "---";
         if (tag != null && tag.getDataType() == DataType.BOOL) return value != 0.0 ? "ON" : "OFF";
         String text;
         if (decimals >= 0) {

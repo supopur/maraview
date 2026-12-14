@@ -325,4 +325,51 @@ class ScadaCanvasInteractionTest {
             img.flush();
         }
     }
+
+    @Test
+    void designModeClickDoesNotWriteTagsAndBoilerTargetsRunTagAndDoubleClickDoesNotDoubleToggle() {
+        ScadaProject project = new ScadaProject();
+        ScadaTag run = new ScadaTag("BoilerRun", DataType.BOOL, TagSourceType.INTERNAL);
+        ScadaTag temp = new ScadaTag("BoilerTemp", DataType.FLOAT, TagSourceType.INTERNAL);
+        temp.setRuntimeValue(65.0);
+        project.putTag(run);
+        project.putTag(temp);
+
+        ScadaScreen screen = project.getScreens().getFirst();
+        ScadaSymbolInstance boiler = new ScadaSymbolInstance("GasBoiler", "B1", 10, 10, 10, 10);
+        boiler.getTagBindings().put("RunTag", "BoilerRun");
+        boiler.getTagBindings().put("ValueTag", "BoilerTemp");
+        screen.getSymbols().add(boiler);
+
+        ScadaCanvas canvas = new ScadaCanvas(project, screen);
+        canvas.setSize(800, 600);
+        canvas.setSimState(ScadaCanvas.SimState.RUNNING);
+        try {
+            // Design mode click must NOT write tags (C2)
+            int px = 15 * canvas.getGridSizePx();
+            int py = 15 * canvas.getGridSizePx();
+            canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_PRESSED,
+                    1000L, 0, px, py, 1, false, MouseEvent.BUTTON1));
+            canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_RELEASED,
+                    1050L, 0, px, py, 1, false, MouseEvent.BUTTON1));
+            assertEquals(0.0, run.getRuntimeValue());
+            assertEquals(65.0, temp.getRuntimeValue());
+
+            // Operator mode single click toggles RunTag, NOT ValueTag (H5)
+            canvas.setOperatorMode(true);
+            canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_PRESSED,
+                    2000L, 0, px, py, 1, false, MouseEvent.BUTTON1));
+            canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_RELEASED,
+                    2050L, 0, px, py, 1, false, MouseEvent.BUTTON1));
+            assertEquals(1.0, run.getRuntimeValue());
+            assertEquals(65.0, temp.getRuntimeValue());
+
+            // Second event of a double-click (clickCount == 2) must not toggle back (M12)
+            canvas.dispatchEvent(new MouseEvent(canvas, MouseEvent.MOUSE_PRESSED,
+                    2100L, 0, px, py, 2, false, MouseEvent.BUTTON1));
+            assertEquals(1.0, run.getRuntimeValue());
+        } finally {
+            canvas.dispose();
+        }
+    }
 }

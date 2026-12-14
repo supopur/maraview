@@ -4,6 +4,7 @@ import cz.maramat.scada.alarms.AlarmEntry.Severity;
 import cz.maramat.scada.model.ScadaProject;
 import cz.maramat.scada.tags.AlarmConfig;
 import cz.maramat.scada.tags.ScadaTag;
+import cz.maramat.scada.tags.TagQuality;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -17,6 +18,10 @@ public class AlarmEngine {
 
     private final Map<String, AlarmEntry> entries = new LinkedHashMap<>();
 
+    public synchronized void clear() {
+        entries.clear();
+    }
+
     public synchronized void evaluate(ScadaProject project, long nowMs) {
         if (project == null) return;
         entries.keySet().retainAll(project.getTags().keySet());
@@ -26,9 +31,16 @@ public class AlarmEngine {
                 entries.remove(tag.getName());
                 continue;
             }
+            if (tag.getRuntimeQuality() == TagQuality.DISCONNECTED || tag.getRuntimeQuality() == TagQuality.BAD) {
+                continue;
+            }
             double val = tag.getRuntimeValue();
-            Severity sev = checkThreshold(cfg, val);
+            if (!Double.isFinite(val)) {
+                continue;
+            }
             AlarmEntry existing = entries.get(tag.getName());
+            double deadband = Math.max(0.0, cfg.getDeadband());
+            Severity sev = checkThreshold(cfg, val, existing, deadband);
 
             if (sev != null) {
                 String msg = (cfg.getAlarmMessage() != null && !cfg.getAlarmMessage().isBlank())
@@ -37,7 +49,7 @@ public class AlarmEngine {
                 if (existing == null) {
                     entries.put(tag.getName(), new AlarmEntry(tag.getName(), sev, msg, val, nowMs));
                 } else {
-                    if (!existing.isActive() || existing.getSeverity() != sev) {
+                    if (!existing.isActive() || isHigherSeverity(sev, existing.getSeverity())) {
                         existing.setAcknowledged(false);
                         existing.setTimestampMs(nowMs);
                     }
@@ -88,24 +100,41 @@ public class AlarmEngine {
         return false;
     }
 
-    private static Severity checkThreshold(AlarmConfig cfg, double val) {
-        if (Double.isNaN(val)) {
+    private static boolean isHigherSeverity(Severity next, Severity prev) {
+        return severityRank(next) > severityRank(prev);
+    }
+
+    private static int severityRank(Severity s) {
+        return switch (s) {
+            case LOW, HIGH -> 1;
+            case LOW_LOW, HIGH_HIGH -> 2;
+            case FAULT -> 3;
+        };
+    }
+
+    private static Severity checkThreshold(AlarmConfig cfg, double val, AlarmEntry existing, double deadband) {
+        if (!Double.isFinite(val)) {
             return null;
         }
         if (cfg.isFaultOnTrue() && val != 0.0) {
             return Severity.FAULT;
         }
-        if (cfg.getHighHighLimit() != null && val >= cfg.getHighHighLimit()) {
-            return Severity.HIGH_HIGH;
+        Severity prev = (existing != null && existing.isActive()) ? existing.getSeverity() : null;
+        if (cfg.getHighHighLimit() != null) {
+            double lim = cfg.getHighHighLimit() - (prev == Severity.HIGH_HIGH ? deadband : 0.0);
+            if (val >= lim) return Severity.HIGH_HIGH;
         }
-        if (cfg.getLowLowLimit() != null && val <= cfg.getLowLowLimit()) {
-            return Severity.LOW_LOW;
+        if (cfg.getLowLowLimit() != null) {
+            double lim = cfg.getLowLowLimit() + (prev == Severity.LOW_LOW ? deadband : 0.0);
+            if (val <= lim) return Severity.LOW_LOW;
         }
-        if (cfg.getHighLimit() != null && val >= cfg.getHighLimit()) {
-            return Severity.HIGH;
+        if (cfg.getHighLimit() != null) {
+            double lim = cfg.getHighLimit() - ((prev == Severity.HIGH || prev == Severity.HIGH_HIGH) ? deadband : 0.0);
+            if (val >= lim) return Severity.HIGH;
         }
-        if (cfg.getLowLimit() != null && val <= cfg.getLowLimit()) {
-            return Severity.LOW;
+        if (cfg.getLowLimit() != null) {
+            double lim = cfg.getLowLimit() + ((prev == Severity.LOW || prev == Severity.LOW_LOW) ? deadband : 0.0);
+            if (val <= lim) return Severity.LOW;
         }
         return null;
     }

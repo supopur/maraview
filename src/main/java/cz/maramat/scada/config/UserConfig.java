@@ -65,7 +65,7 @@ public class UserConfig {
     private int animationFps = 30;
     private boolean showFlowAnimation = true;
     private double flowAnimationSpeedPxPerSec = 36.0;
-    private boolean autoStartSimulationInOperatorMode = true;
+    private boolean autoStartSimulationInOperatorMode = false;
     private boolean resetIoOnSimStop = true;
     private boolean acknowledgeAlarmsOnSimStop = true;
     private boolean alarmFlashEnabled = true;

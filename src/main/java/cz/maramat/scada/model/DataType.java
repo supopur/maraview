@@ -127,12 +127,12 @@ public enum DataType {
 
     public String formatRuntimeValue(double rawVal, boolean compact) {
         return switch (this) {
-            case BOOL -> (rawVal != 0.0 && !Double.isNaN(rawVal)) ? "1" : "0";
-            case INT -> Integer.toString((int) rawVal);
-            case LONG -> Long.toString((long) rawVal);
+            case BOOL -> Double.isFinite(rawVal) ? (rawVal != 0.0 ? "1" : "0") : "---";
+            case INT -> Double.isFinite(rawVal) ? Integer.toString((int) rawVal) : "---";
+            case LONG -> Double.isFinite(rawVal) ? Long.toString((long) rawVal) : "---";
             case FLOAT -> {
                 float f = (float) rawVal;
-                if (Float.isNaN(f) || Float.isInfinite(f)) yield "0.00";
+                if (!Float.isFinite(f)) yield "---";
                 if (!compact) yield Float.toString(f);
                 if (Math.abs(f - Math.round(f)) < 1e-5f) {
                     yield Integer.toString(Math.round(f));

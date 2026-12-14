@@ -181,7 +181,10 @@ public final class InstrumentationControlRenderer implements EquipmentSymbolRend
     private static double resolvePrimaryValue(ScadaSymbolInstance sym, ScadaProject project, RuntimeTagProvider tags) {
         for (String role : new String[]{"ValueTag", "SetpointTag", "RunTag", "LevelTag", "OpenTag"}) {
             String tagName = sym.getTagBindings().get(role);
-            if (tagName != null && !tagName.isBlank() && project != null && project.getTag(tagName) != null && tags != null) {
+            if (tagName != null && !tagName.isBlank()) {
+                if (project == null || project.getTag(tagName) == null || tags == null) {
+                    return Double.NaN;
+                }
                 return tags.readTag(project, tagName);
             }
         }

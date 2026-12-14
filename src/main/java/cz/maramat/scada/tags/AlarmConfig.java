@@ -10,6 +10,7 @@ public class AlarmConfig {
     private Double lowLimit;
     private Double lowLowLimit;
     private boolean faultOnTrue;
+    private double deadband;
     private String alarmMessage = "";
 
     public AlarmConfig copy() {
@@ -20,6 +21,7 @@ public class AlarmConfig {
         c.lowLimit = this.lowLimit;
         c.lowLowLimit = this.lowLowLimit;
         c.faultOnTrue = this.faultOnTrue;
+        c.deadband = this.deadband;
         c.alarmMessage = this.alarmMessage;
         return c;
     }
@@ -70,6 +72,14 @@ public class AlarmConfig {
 
     public void setFaultOnTrue(boolean faultOnTrue) {
         this.faultOnTrue = faultOnTrue;
+    }
+
+    public double getDeadband() {
+        return deadband;
+    }
+
+    public void setDeadband(double deadband) {
+        this.deadband = Math.max(0.0, deadband);
     }
 
     public String getAlarmMessage() {

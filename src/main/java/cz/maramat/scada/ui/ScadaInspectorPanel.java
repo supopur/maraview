@@ -9,6 +9,7 @@ import cz.maramat.scada.model.ScadaScreen;
 import cz.maramat.scada.model.ScadaSymbolInstance;
 import cz.maramat.scada.model.SymbolCatalog;
 import cz.maramat.scada.render.ScadaPalette;
+import cz.maramat.scada.undo.UndoManager50;
 
 import javax.swing.BorderFactory;
 import javax.swing.Box;
@@ -202,6 +203,7 @@ public class ScadaInspectorPanel extends JPanel {
             JSpinner lvlSpin = new JSpinner(new SpinnerNumberModel(Math.max(0.0, Math.min(100.0, lvl)), 0.0, 100.0, 5.0));
             lvlSpin.addChangeListener(e -> {
                 if (updating) return;
+                canvas.recordUndoSnapshot("Change Tank Level");
                 sym.setProperty("Level", String.valueOf(lvlSpin.getValue()));
                 canvas.refreshAfterExternalEdit();
             });
@@ -274,10 +276,12 @@ public class ScadaInspectorPanel extends JPanel {
         btnRow.setAlignmentX(Component.LEFT_ALIGNMENT);
         JButton fullPropsBtn = new JButton("All Properties...");
         fullPropsBtn.addActionListener(e -> {
+            UndoManager50.Snapshot before = UndoManager50.capture("Edit Symbol Properties", canvas.getScreen());
             ScadaSymbolPropertiesDialog dlg = new ScadaSymbolPropertiesDialog(
                     SwingUtilities.getWindowAncestor(this), canvas.getProject(), sym);
             dlg.setVisible(true);
             if (dlg.isConfirmed()) {
+                canvas.getUndoManager().recordSnapshot(before);
                 canvas.refreshAfterExternalEdit();
                 refresh();
             }
@@ -332,17 +336,28 @@ public class ScadaInspectorPanel extends JPanel {
         addRow(form, gc, row++, "Flow:", flowCombo);
 
         JTextField labelField = new JTextField(pipe.getLabel() != null ? pipe.getLabel() : "", 12);
-        labelField.addActionListener(e -> {
+        Runnable applyPipeLabel = () -> {
             if (updating) return;
+            String next = labelField.getText();
+            String cur = pipe.getLabel() != null ? pipe.getLabel() : "";
+            if (cur.equals(next)) return;
             canvas.recordUndoSnapshot("Edit Pipe Label");
-            pipe.setLabel(labelField.getText());
+            pipe.setLabel(next);
             canvas.refreshAfterExternalEdit();
+        };
+        labelField.addActionListener(e -> applyPipeLabel.run());
+        labelField.addFocusListener(new java.awt.event.FocusAdapter() {
+            @Override
+            public void focusLost(java.awt.event.FocusEvent e) {
+                applyPipeLabel.run();
+            }
         });
         addRow(form, gc, row++, "Label:", labelField);
 
         JCheckBox showLblChk = new JCheckBox("Show Pipe Label", pipe.isShowLabel());
         showLblChk.addActionListener(e -> {
             if (updating) return;
+            canvas.recordUndoSnapshot("Toggle Pipe Label");
             pipe.setShowLabel(showLblChk.isSelected());
             canvas.refreshAfterExternalEdit();
         });
@@ -351,6 +366,7 @@ public class ScadaInspectorPanel extends JPanel {
         JCheckBox flangeChk = new JCheckBox("Show End Flanges", pipe.isShowFlanges());
         flangeChk.addActionListener(e -> {
             if (updating) return;
+            canvas.recordUndoSnapshot("Toggle End Flanges");
             pipe.setShowFlanges(flangeChk.isSelected());
             canvas.refreshAfterExternalEdit();
         });
@@ -362,10 +378,12 @@ public class ScadaInspectorPanel extends JPanel {
         btnRow.setAlignmentX(Component.LEFT_ALIGNMENT);
         JButton fullPropsBtn = new JButton("More / Color...");
         fullPropsBtn.addActionListener(e -> {
+            UndoManager50.Snapshot before = UndoManager50.capture("Edit Pipe Properties", canvas.getScreen());
             PipePropertiesDialog dlg = new PipePropertiesDialog(
                     SwingUtilities.getWindowAncestor(this), canvas.getProject(), pipe);
             dlg.setVisible(true);
             if (dlg.isConfirmed()) {
+                canvas.getUndoManager().recordSnapshot(before);
                 canvas.refreshAfterExternalEdit();
                 refresh();
             }

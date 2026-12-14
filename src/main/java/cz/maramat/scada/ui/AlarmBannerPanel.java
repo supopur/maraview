@@ -92,7 +92,7 @@ public class AlarmBannerPanel extends JPanel {
             return;
         }
 
-        AlarmEntry top = list.getFirst();
+        AlarmEntry top = selectTopAlarm(list);
         topTagName = top.getTagName();
         boolean unack = !top.isAcknowledged();
         boolean flashOn = !flashEnabled || EquipmentState.isFaultFlashOn(nowMs);
@@ -109,6 +109,19 @@ public class AlarmBannerPanel extends JPanel {
                 + (list.size() > 1 ? " (+" + (list.size() - 1) + " more)" : ""));
         ackBtn.setEnabled(unack);
         ackAllBtn.setEnabled(alarmEngine.hasUnacknowledged());
+    }
+
+    private static AlarmEntry selectTopAlarm(List<AlarmEntry> list) {
+        AlarmEntry best = list.getFirst();
+        for (AlarmEntry e : list) {
+            if (!e.isAcknowledged() && best.isAcknowledged()) {
+                best = e;
+            } else if (e.isAcknowledged() == best.isAcknowledged()
+                    && e.getTimestampMs() >= best.getTimestampMs()) {
+                best = e;
+            }
+        }
+        return best;
     }
 
     public boolean isFlashEnabled() {

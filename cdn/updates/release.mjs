@@ -12,7 +12,7 @@
 // Ed25519 over "MARAUPD1\n" + payload, so the payload and its signature are always replaced together.
 // Files go to dist/updates/<product>/<version>/<name> and are never overwritten once published.
 import {createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify} from 'node:crypto';
-import {copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, chmodSync} from 'node:fs';
+import {copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync} from 'node:fs';
 import {basename, dirname, join, resolve} from 'node:path';
 import {homedir} from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -55,9 +55,13 @@ function checkSignature(env, publicKeyHex) {
 // so products released from another machine are not dropped.
 async function loadManifest(key) {
     if (existsSync(MANIFEST)) {
-        const {env, manifest} = openEnvelope(readFileSync(MANIFEST, 'utf8'));
-        if (!checkSignature(env, rawPublicKey(key).toString('hex'))) die(`${MANIFEST} is not signed by this key`);
-        return manifest;
+        try {
+            const {env, manifest} = openEnvelope(readFileSync(MANIFEST, 'utf8'));
+            if (!checkSignature(env, rawPublicKey(key).toString('hex'))) die(`${MANIFEST} is not signed by this key`);
+            return manifest;
+        } catch (e) {
+            die(`corrupt local ${MANIFEST}: ${e.message}`);
+        }
     }
     try {
         const res = await fetch(PUBLIC_URL, {cache: 'no-store'});
@@ -83,7 +87,9 @@ function writeSigned(manifest, key) {
     const payload = JSON.stringify(manifest, null, 2);
     const sig = sign(null, Buffer.from(PREFIX + payload), key).toString('hex');
     mkdirSync(OUT, {recursive: true});
-    writeFileSync(MANIFEST, JSON.stringify({payload, sig}) + '\n');
+    const tmp = `${MANIFEST}.tmp.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify({payload, sig}) + '\n');
+    renameSync(tmp, MANIFEST);
     console.log(`signed ${MANIFEST} (seq ${manifest.seq}, expires ${manifest.expires})`);
 }
 
@@ -163,7 +169,12 @@ function cmdKeygen(args) {
 
 function cmdStatus() {
     if (!existsSync(MANIFEST)) die(`no ${MANIFEST}`);
-    const {env, manifest} = openEnvelope(readFileSync(MANIFEST, 'utf8'));
+    let env, manifest;
+    try {
+        ({env, manifest} = openEnvelope(readFileSync(MANIFEST, 'utf8')));
+    } catch (e) {
+        die(`corrupt ${MANIFEST}: ${e.message}`);
+    }
     const pubFile = join(HERE, '..', '..', 'src', 'main', 'resources', 'update-signing.pub');
     if (existsSync(pubFile)) {
         const ok = checkSignature(env, readFileSync(pubFile, 'utf8').trim());
@@ -171,11 +182,19 @@ function cmdStatus() {
         if (!ok) process.exitCode = 1;
     }
     console.log(`seq ${manifest.seq}, issued ${manifest.issued}, expires ${manifest.expires}`);
+    const msLeft = Date.parse(manifest.expires) - Date.now();
+    if (!Number.isFinite(msLeft) || msLeft <= 0) {
+        console.error('ERROR: manifest has expired!');
+        process.exitCode = 1;
+    } else if (msLeft < 30 * 86400e3) {
+        console.warn(`WARNING: manifest expires in ${Math.ceil(msLeft / 86400e3)} day(s)`);
+    }
     for (const [id, p] of Object.entries(manifest.products)) {
         for (const [t, f] of Object.entries(p.files)) {
             const local = join(OUT, f.url);
             const state = !existsSync(local) ? 'missing locally' : sha256(readFileSync(local)) === f.sha256 ? 'ok' : 'HASH MISMATCH';
             console.log(`  ${id} ${p.version} ${t}: ${f.url} ${f.size} B ${state}`);
+            if (state !== 'ok') process.exitCode = 1;
         }
     }
 }

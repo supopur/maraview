@@ -31,7 +31,7 @@ if [ -z "$MVN_BIN" ]; then
 fi
 
 echo "==> 1/3: Building shaded JAR with Maven..."
-"$MVN_BIN" clean package -DskipTests
+"$MVN_BIN" clean package
 
 rm -rf "$INPUT_DIR"
 mkdir -p "$INPUT_DIR"

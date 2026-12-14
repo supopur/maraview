@@ -489,7 +489,9 @@ main() {
 
     for k in $sel; do
         choose_version "$k"
-        if [ "$(get "$k" mode)" = new ] && [ "$NONINTERACTIVE" != 1 ]; then read_notes "$k"; fi
+        if [ "$NONINTERACTIVE" != 1 ] && { [ "$(get "$k" mode)" = new ] || [ -z "$(get "$k" notes)" ]; }; then
+            read_notes "$k"
+        fi
     done
 
     step "Plán"
@@ -541,6 +543,8 @@ main() {
     done
 
     step "Podepsání do aktualizačního kanálu"
+    # Start from the live channel manifest so a half-staged previous run is never published accidentally (M26).
+    rm -f "$HERE/../dist/updates/manifest.json"
     for k in $sel; do
         if is_app "$k"; then
             v=$(get "$k" ver); app=$(p_app "$k")
@@ -555,13 +559,16 @@ main() {
     step "Publikace"
     quiet "deploy na ${CHANNEL_BASE#https://}" "$HERE/deploy.sh"
     load_channel
+    publish_ok=1
     for k in $sel; do
         if [ "$(channel_version "$k")" = "$(get "$k" ver)" ]; then
             ok "$(p_name "$k") $(get "$k" ver) je na kanálu"
         else
             warn "$(p_name "$k"): kanál hlásí $(channel_version "$k"), čekal jsem $(get "$k" ver)"
+            publish_ok=0
         fi
     done
+    [ "$publish_ok" = 1 ] || die "Publikace se nepropsala na ${CHANNEL_BASE#https://}."
 
     say ""
     say "${B}${GRN}Hotovo.${R} Aplikace nabídnou aktualizaci při příštím startu."

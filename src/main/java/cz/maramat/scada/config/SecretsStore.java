@@ -52,10 +52,15 @@ public final class SecretsStore {
         String service = SERVICE_PREFIX + appName.toLowerCase(Locale.ROOT);
         try {
             if (os.contains("mac")) {
-                Process p = new ProcessBuilder(
-                        "/usr/bin/security", "add-generic-password",
-                        "-U", "-a", key, "-s", service, "-w", value
-                ).redirectErrorStream(true).start();
+                Process p = new ProcessBuilder("/usr/bin/security", "-i")
+                        .redirectErrorStream(true).start();
+                try (OutputStream out = p.getOutputStream()) {
+                    String hex = toHex(value.getBytes(StandardCharsets.UTF_8));
+                    String cmd = "add-generic-password -U -a " + quoteSecurityArg(key)
+                            + " -s " + quoteSecurityArg(service) + " -X " + hex + "\n";
+                    out.write(cmd.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
                 if (p.waitFor(3, TimeUnit.SECONDS)) {
                     return p.exitValue() == 0;
                 }
@@ -79,12 +84,11 @@ public final class SecretsStore {
                 ProcessBuilder pb = new ProcessBuilder("powershell", "-NoProfile", "-Command", psCmd);
                 pb.environment().put("MARA_SEC", value);
                 Process p = pb.start();
-                String out = readAll(p.getInputStream()).trim();
-                if (p.waitFor(4, TimeUnit.SECONDS) && p.exitValue() == 0 && !out.isEmpty()) {
-                    saveFallback(key + ".dpapi", out);
+                String out = readAllWithTimeout(p, 4, TimeUnit.SECONDS);
+                if (out != null && p.exitValue() == 0 && !out.trim().isEmpty()) {
+                    saveFallback(key + ".dpapi", out.trim());
                     return true;
                 }
-                p.destroyForcibly();
             }
         } catch (Exception ignored) {
         }
@@ -100,20 +104,18 @@ public final class SecretsStore {
                         "/usr/bin/security", "find-generic-password",
                         "-a", key, "-s", service, "-w"
                 ).start();
-                String out = readAll(p.getInputStream());
-                if (p.waitFor(3, TimeUnit.SECONDS) && p.exitValue() == 0) {
-                    return out.replaceAll("[\\r\\n]+$", "");
+                String out = readAllWithTimeout(p, 3, TimeUnit.SECONDS);
+                if (out != null && p.exitValue() == 0) {
+                    return decodeMacSecurityOutput(out.replaceAll("[\\r\\n]+$", ""));
                 }
-                p.destroyForcibly();
             } else if (os.contains("nux") || os.contains("nix")) {
                 Process p = new ProcessBuilder(
                         "secret-tool", "lookup", "service", service, "account", key
                 ).start();
-                String out = readAll(p.getInputStream());
-                if (p.waitFor(3, TimeUnit.SECONDS) && p.exitValue() == 0) {
+                String out = readAllWithTimeout(p, 3, TimeUnit.SECONDS);
+                if (out != null && p.exitValue() == 0) {
                     return out.replaceAll("[\\r\\n]+$", "");
                 }
-                p.destroyForcibly();
             } else if (os.contains("win")) {
                 String enc = loadFallback(key + ".dpapi", null);
                 if (enc == null || enc.isEmpty()) return null;
@@ -124,11 +126,10 @@ public final class SecretsStore {
                 ProcessBuilder pb = new ProcessBuilder("powershell", "-NoProfile", "-Command", psCmd);
                 pb.environment().put("MARA_DPAPI", enc);
                 Process p = pb.start();
-                String out = readAll(p.getInputStream());
-                if (p.waitFor(4, TimeUnit.SECONDS) && p.exitValue() == 0) {
+                String out = readAllWithTimeout(p, 4, TimeUnit.SECONDS);
+                if (out != null && p.exitValue() == 0) {
                     return out.replaceAll("[\\r\\n]+$", "");
                 }
-                p.destroyForcibly();
             }
         } catch (Exception ignored) {
         }
@@ -136,6 +137,10 @@ public final class SecretsStore {
     }
 
     private synchronized void saveFallback(String key, String value) {
+        if (!key.endsWith(".dpapi")) {
+            System.err.println("Warning: OS secret store unavailable; storing secret '" + key
+                    + "' in " + fallbackFile);
+        }
         Properties props = loadProps();
         props.setProperty(key, value);
         storeProps(props);
@@ -167,26 +172,96 @@ public final class SecretsStore {
 
     private void storeProps(Properties props) {
         try {
-            Files.createDirectories(fallbackFile.getParent());
-            try (OutputStream out = Files.newOutputStream(fallbackFile)) {
-                props.store(out, appName + " secrets fallback");
-            }
+            Path parent = fallbackFile.getParent();
+            Files.createDirectories(parent);
+            Path tmp = Files.createTempFile(parent, ".secrets_", ".tmp");
             try {
-                Files.setPosixFilePermissions(fallbackFile, EnumSet.of(
-                        PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
-            } catch (UnsupportedOperationException | IOException ignored) {
+                try {
+                    Files.setPosixFilePermissions(tmp, EnumSet.of(
+                            PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+                } catch (UnsupportedOperationException | IOException ignored) {
+                }
+                try (OutputStream out = Files.newOutputStream(tmp)) {
+                    props.store(out, appName + " secrets fallback");
+                }
+                Files.move(tmp, fallbackFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(tmp);
             }
         } catch (IOException ignored) {
         }
     }
 
-    private static String readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[256];
-        int n;
-        while ((n = in.read(buf)) >= 0) {
-            bos.write(buf, 0, n);
+    private static String readAllWithTimeout(Process p, long timeout, TimeUnit unit) {
+        final ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        Thread reader = new Thread(() -> {
+            try (InputStream in = p.getInputStream()) {
+                byte[] buf = new byte[256];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    bos.write(buf, 0, n);
+                }
+            } catch (IOException ignored) {
+            }
+        }, "SecretsStore-Reader");
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            if (!p.waitFor(timeout, unit)) {
+                p.destroyForcibly();
+                return null;
+            }
+            reader.join(500L);
+            return bos.toString(StandardCharsets.UTF_8);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            p.destroyForcibly();
+            return null;
         }
-        return bos.toString(StandardCharsets.UTF_8);
+    }
+
+    static String decodeMacSecurityOutput(String raw) {
+        if (raw == null || raw.isEmpty() || (raw.length() & 1) != 0) return raw;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                return raw;
+            }
+        }
+        byte[] bytes = new byte[raw.length() / 2];
+        for (int i = 0; i < bytes.length; i++) {
+            bytes[i] = (byte) Integer.parseInt(raw.substring(i * 2, i * 2 + 2), 16);
+        }
+        final String decoded;
+        try {
+            decoded = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes))
+                    .toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            return raw;
+        }
+        boolean hasNonAscii = false;
+        for (int i = 0; i < decoded.length(); i++) {
+            if (decoded.charAt(i) >= 0x80) {
+                hasNonAscii = true;
+                break;
+            }
+        }
+        return hasNonAscii ? decoded : raw;
+    }
+
+    private static String toHex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
+    }
+
+    private static String quoteSecurityArg(String s) {
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 }

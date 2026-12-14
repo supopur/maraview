@@ -151,4 +151,16 @@ class UserConfigStoreTest {
         assertEquals(UserConfig.Theme.LIGHT, fallback.getTheme());
         assertEquals(250, fallback.getRuntimeSyncIntervalMs());
     }
+
+    @Test
+    void decodesMacKeychainHexForNonAsciiPasswords() {
+        byte[] utf8 = "Žluťoučký".getBytes(StandardCharsets.UTF_8);
+        StringBuilder hex = new StringBuilder();
+        for (byte b : utf8) {
+            hex.append(String.format("%02x", b));
+        }
+        assertEquals("Žluťoučký", SecretsStore.decodeMacSecurityOutput(hex.toString()));
+        assertEquals("deadbeef", SecretsStore.decodeMacSecurityOutput("deadbeef"));
+        assertEquals("admin", SecretsStore.decodeMacSecurityOutput("admin"));
+    }
 }

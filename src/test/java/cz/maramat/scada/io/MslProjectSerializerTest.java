@@ -146,4 +146,11 @@ class MslProjectSerializerTest {
         assertThrows(IOException.class, () -> JsonCodec.parseObject("{ \"unclosed\": 123 "));
         assertThrows(IOException.class, () -> JsonCodec.parseObject("[1, 2, 3]"));
     }
+
+    @Test
+    void rejectsNonProjectJsonAndNewerMajorVersion() {
+        assertThrows(IOException.class, () -> MslProjectSerializer.fromJsonString("{\"appearance\":{\"theme\":\"LIGHT\"}}"));
+        assertThrows(IOException.class, () -> MslProjectSerializer.fromJsonString(
+                "{\"version\":\"99.0.0\",\"projectName\":\"Future\",\"screens\":[],\"tags\":[]}"));
+    }
 }

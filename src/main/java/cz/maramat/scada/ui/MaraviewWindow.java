@@ -196,6 +196,7 @@ public class MaraviewWindow extends JFrame {
                 attemptExit();
             }
         });
+        installDesktopQuitHandler();
 
         this.tagTableModel = new DefaultTableModel(new Object[]{"Tag", "Type", "Source", "Value", "Quality"}, 0) {
             @Override
@@ -1198,7 +1199,9 @@ public class MaraviewWindow extends JFrame {
             maraflowSimClient.disconnect();
             this.tagProvider = internalTagProvider;
             if (runtimeSyncTimer != null && userConfig != null) {
-                runtimeSyncTimer.setDelay(userConfig.getRuntimeSyncIntervalMs());
+                if (!isMaraflowSimMode()) {
+            runtimeSyncTimer.setDelay(userConfig.getRuntimeSyncIntervalMs());
+        }
             }
         }
         for (int i = 0; i < screenTabs.getTabCount(); i++) {
@@ -1554,6 +1557,11 @@ public class MaraviewWindow extends JFrame {
         if (!target.getName().toLowerCase().endsWith(".html")) {
             target = new File(target.getParentFile(), target.getName() + ".html");
         }
+        if (target.exists() && JOptionPane.showConfirmDialog(this,
+                "File \"" + target.getName() + "\" already exists.\nOverwrite it?",
+                "Confirm Overwrite", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) {
+            return;
+        }
         try {
             Files.writeString(target.toPath(), result.html());
             Files.write(Path.of(target.getAbsolutePath() + ".gz"), result.gzip());
@@ -1618,7 +1626,9 @@ public class MaraviewWindow extends JFrame {
             SwingUtilities.updateComponentTreeUI(operatorMode ? quickToolbar : operatorBar);
         }
 
-        runtimeSyncTimer.setDelay(userConfig.getRuntimeSyncIntervalMs());
+        if (!isMaraflowSimMode()) {
+            runtimeSyncTimer.setDelay(userConfig.getRuntimeSyncIntervalMs());
+        }
         alarmBanner.setVisible(userConfig.isShowAlarmBanner());
         alarmBanner.setFlashEnabled(userConfig.isAlarmFlashEnabled());
         if (statusBar != null) {
@@ -1652,6 +1662,14 @@ public class MaraviewWindow extends JFrame {
 
     private void openProjectFile(File file) {
         if (file == null) return;
+        if (!file.isFile()) {
+            userConfig.getRecentProjects().remove(file.getAbsolutePath());
+            rebuildRecentMenu();
+            saveUserConfigQuietly();
+            JOptionPane.showMessageDialog(this, "Project file not found:\n" + file.getAbsolutePath(),
+                    "Open Error", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
         try {
             ScadaProject loaded = MslProjectSerializer.loadProject(file);
             if (file.getParentFile() != null) {
@@ -1662,7 +1680,7 @@ public class MaraviewWindow extends JFrame {
             saveUserConfigQuietly();
             loadProjectIntoUi(loaded);
             statusLabel.setText(" Opened " + file.getName());
-        } catch (IOException ex) {
+        } catch (Exception ex) {
             JOptionPane.showMessageDialog(this, "Failed to open .msl: " + ex.getMessage(),
                     "Open Error", JOptionPane.ERROR_MESSAGE);
         }
@@ -1676,6 +1694,11 @@ public class MaraviewWindow extends JFrame {
             target = fc.getSelectedFile();
             if (!target.getName().toLowerCase().endsWith(".msl")) {
                 target = new File(target.getParentFile(), target.getName() + ".msl");
+            }
+            if (target.exists() && JOptionPane.showConfirmDialog(this,
+                    "File \"" + target.getName() + "\" already exists.\nOverwrite it?",
+                    "Confirm Overwrite", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) {
+                return;
             }
         }
         try {
@@ -1779,7 +1802,24 @@ public class MaraviewWindow extends JFrame {
 
     /** Looks for a newer Maraview a few seconds after start (Help > Check for Updates Automatically). */
     public void startUpdateChecks() {
+        if (operatorMode) {
+            return;
+        }
         softwareUpdate.checkOnStartup();
+    }
+
+    private void installDesktopQuitHandler() {
+        if (!java.awt.Desktop.isDesktopSupported()) return;
+        java.awt.Desktop desktop = java.awt.Desktop.getDesktop();
+        if (!desktop.isSupported(java.awt.Desktop.Action.APP_QUIT_HANDLER)) return;
+        desktop.setQuitHandler((e, response) -> {
+            if (confirmDiscardUnsavedChanges()) {
+                shutDown();
+                response.performQuit();
+            } else {
+                response.cancelQuit();
+            }
+        });
     }
 
     private boolean confirmDiscardUnsavedChanges() {

@@ -164,4 +164,38 @@ class MflTagImporterTest {
         assertEquals(3, mbTag.getModbusBinding().getSlaveId());
         assertEquals(12, mbTag.getModbusBinding().getAddress());
     }
+
+    @Test
+    void importsNewLadderNetFormatAndQualifiesStRefs() {
+        Properties props = new Properties();
+        props.setProperty("project.pageCount", "2");
+        props.setProperty("page.0.name", "Main");
+        props.setProperty("page.0.stVarCount", "1");
+        props.setProperty("page.0.stVar.0.name", "count");
+        props.setProperty("page.0.stVar.0.type", "INT");
+        props.setProperty("page.0.rungCount", "1");
+        props.setProperty("page.0.rung.0.net.n", "2");
+        props.setProperty("page.0.rung.0.net.0.kind", "CONTACT_NO");
+        props.setProperty("page.0.rung.0.net.0.operand", "REG_5");
+        props.setProperty("page.0.rung.0.net.1.par", "1");
+        props.setProperty("page.0.rung.0.net.1.b", "1");
+        props.setProperty("page.0.rung.0.net.1.b0.n", "1");
+        props.setProperty("page.0.rung.0.net.1.b0.0.kind", "FUNCTION_BLOCK");
+        props.setProperty("page.0.rung.0.net.1.b0.0.fb.defId", "Timers.TON");
+        props.setProperty("page.0.rung.0.net.1.b0.0.fb.name", "T1");
+        props.setProperty("page.0.rung.0.net.1.b0.0.fb.outCount", "1");
+        props.setProperty("page.0.rung.0.net.1.b0.0.fb.out.0.short", "Q");
+        props.setProperty("page.0.rung.0.net.1.b0.0.fb.out.0.type", "BOOL");
+
+        props.setProperty("page.1.name", "Aux");
+        props.setProperty("page.1.stVarCount", "1");
+        props.setProperty("page.1.stVar.0.name", "count");
+        props.setProperty("page.1.stVar.0.type", "INT");
+
+        var imported = MflTagImporter.parseMflProperties(props);
+        assertNotNull(imported.get("REG_5"));
+        assertNotNull(imported.get("T1.Q"));
+        assertEquals("Main.count", imported.get("count").getAddressOrRef());
+        assertEquals("Aux.count", imported.get("Aux.count").getAddressOrRef());
+    }
 }

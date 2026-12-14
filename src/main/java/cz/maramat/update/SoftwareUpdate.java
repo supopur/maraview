@@ -212,11 +212,18 @@ public final class SoftwareUpdate {
         String cmd = "Start-Process -FilePath '" + file + "' -ArgumentList '/S','/UPDATE' -Verb RunAs";
         Process proc = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd)
                 .redirectErrorStream(true).start();
-        String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        Thread reader = new Thread(() -> {
+            try { proc.getInputStream().transferTo(bos); } catch (IOException ignored) {}
+        }, "Maraview-Elevate-Reader");
+        reader.setDaemon(true);
+        reader.start();
         if (!proc.waitFor(2, TimeUnit.MINUTES)) {
-            proc.destroy();
+            proc.destroyForcibly();
             throw new IOException("no answer from the administrator prompt");
         }
+        reader.join(500L);
+        String out = bos.toString(StandardCharsets.UTF_8).trim();
         if (proc.exitValue() != 0) {
             throw new IOException(out.toLowerCase(Locale.ROOT).contains("cancel")
                     ? "administrator approval was declined" : (out.isEmpty() ? "exit code " + proc.exitValue() : out));

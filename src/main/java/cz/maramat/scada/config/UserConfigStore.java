@@ -58,7 +58,18 @@ public final class UserConfigStore {
         if (parent != null) {
             Files.createDirectories(parent);
         }
-        Files.writeString(path, toJsonString(config), StandardCharsets.UTF_8);
+        Path tmp = Files.createTempFile(parent != null ? parent : Path.of("."), ".config_", ".tmp");
+        try {
+            Files.writeString(tmp, toJsonString(config), StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     public static String toJsonString(UserConfig config) {

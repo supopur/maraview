@@ -107,10 +107,18 @@ public final class MslProjectSerializer {
 
     public static ScadaProject fromJsonString(String json) throws IOException {
         Map<String, Object> root = JsonCodec.parseObject(json);
+        if (!root.containsKey("screens") && !root.containsKey("tags") && !root.containsKey("projectName")) {
+            throw new IOException("Not a valid Maraview .msl project file.");
+        }
+        String fileVersion = getString(root, "version", ScadaProject.VERSION);
+        if (isNewerMajorVersion(fileVersion, ScadaProject.VERSION)) {
+            throw new IOException("Project was saved with a newer Maraview version (" + fileVersion
+                    + ", current is " + ScadaProject.VERSION + ").");
+        }
         ScadaProject project = new ScadaProject();
         project.getScreens().clear();
 
-        project.setVersion(getString(root, "version", ScadaProject.VERSION));
+        project.setVersion(fileVersion);
         project.setProjectName(getString(root, "projectName", "UntitledScada"));
         project.setAuthor(getString(root, "author", ""));
         project.setDescription(getString(root, "description", ""));
@@ -143,6 +151,25 @@ public final class MslProjectSerializer {
         return project;
     }
 
+    private static boolean isNewerMajorVersion(String fileVer, String appVer) {
+        int fileMajor = parseMajor(fileVer);
+        int appMajor = parseMajor(appVer);
+        return fileMajor > 0 && appMajor > 0 && fileMajor > appMajor;
+    }
+
+    private static int parseMajor(String v) {
+        if (v == null || v.isBlank()) return -1;
+        String s = v.trim();
+        if (s.startsWith("v") || s.startsWith("V")) s = s.substring(1);
+        int dot = s.indexOf('.');
+        String head = (dot > 0) ? s.substring(0, dot) : s;
+        try {
+            return Integer.parseInt(head);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     private static Map<String, Object> serializeCommSettings(CommSettings comm) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("mode", comm.getMode().name());
@@ -159,7 +186,7 @@ public final class MslProjectSerializer {
         CommSettings c = new CommSettings();
         c.setMode(parseEnum(CommSettings.Mode.class, getString(m, "mode", "INTERNAL_SIM"), CommSettings.Mode.INTERNAL_SIM));
         c.setHost(getString(m, "host", "127.0.0.1"));
-        c.setTcpPort(getInt(m, "tcpPort", 502));
+        c.setTcpPort(getInt(m, "tcpPort", CommSettings.DEFAULT_MARAFLOW_SIM_PORT));
         c.setSerialPort(getString(m, "serialPort", ""));
         c.setBaudRate(getInt(m, "baudRate", 115200));
         c.setSlaveId(getInt(m, "slaveId", 1));

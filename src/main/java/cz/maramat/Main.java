@@ -52,16 +52,22 @@ public class Main {
             }
 
             ScadaProject project = null;
+            String loadError = null;
             if (toLoad != null && toLoad.isFile()) {
                 try {
                     project = MslProjectSerializer.loadProject(toLoad);
                     userConfig.addRecentProject(toLoad.getAbsolutePath());
-                } catch (IOException ex) {
+                } catch (Exception ex) {
+                    loadError = "Failed to load project " + toLoad.getName() + ": " + ex.getMessage();
                     System.err.println("Failed to load project " + toLoad + ": " + ex.getMessage());
                 }
             }
             MaraviewWindow window = new MaraviewWindow(project, opModeFinal, userConfig);
             window.setVisible(true);
+            if (loadError != null) {
+                javax.swing.JOptionPane.showMessageDialog(window, loadError,
+                        "Open Project Error", javax.swing.JOptionPane.ERROR_MESSAGE);
+            }
             window.startUpdateChecks();
         });
     }

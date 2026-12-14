@@ -108,12 +108,16 @@ public final class MflTagImporter {
             int rungCount = parseIntSafe(props.getProperty(pfx + "rungCount"), 0);
             for (int ri = 0; ri < rungCount; ri++) {
                 String rp = pfx + "rung." + ri + ".";
-                extractLadderList(props, rp + "main.", parseIntSafe(props.getProperty(rp + "mainCount"), 0), pageName, imported);
-                extractLadderList(props, rp + "coil.", parseIntSafe(props.getProperty(rp + "coilCount"), 0), pageName, imported);
-                int branchCount = parseIntSafe(props.getProperty(rp + "branchCount"), 0);
-                for (int bri = 0; bri < branchCount; bri++) {
-                    String brp = rp + "branch." + bri + ".";
-                    extractLadderList(props, brp + "el.", parseIntSafe(props.getProperty(brp + "elCount"), 0), pageName, imported);
+                if (props.containsKey(rp + "net.n")) {
+                    extractLadderSeries(props, rp + "net.", pageName, imported);
+                } else {
+                    extractLadderList(props, rp + "main.", parseIntSafe(props.getProperty(rp + "mainCount"), 0), pageName, imported);
+                    extractLadderList(props, rp + "coil.", parseIntSafe(props.getProperty(rp + "coilCount"), 0), pageName, imported);
+                    int branchCount = parseIntSafe(props.getProperty(rp + "branchCount"), 0);
+                    for (int bri = 0; bri < branchCount; bri++) {
+                        String brp = rp + "branch." + bri + ".";
+                        extractLadderList(props, brp + "el.", parseIntSafe(props.getProperty(brp + "elCount"), 0), pageName, imported);
+                    }
                 }
             }
         }
@@ -264,32 +268,50 @@ public final class MflTagImporter {
         }
     }
 
+    private static void extractLadderSeries(Properties props, String sp, String pageName, Map<String, ScadaTag> out) {
+        int n = parseIntSafe(props.getProperty(sp + "n"), 0);
+        for (int i = 0; i < n; i++) {
+            String np = sp + i + ".";
+            if ("1".equals(props.getProperty(np + "par"))) {
+                int bc = parseIntSafe(props.getProperty(np + "b"), 0);
+                for (int bi = 0; bi < bc; bi++) {
+                    extractLadderSeries(props, np + "b" + bi + ".", pageName, out);
+                }
+            } else {
+                extractLadderElement(props, np, pageName, out);
+            }
+        }
+    }
+
     private static void extractLadderList(Properties props, String prefix, int count,
                                           String pageName, Map<String, ScadaTag> out) {
         for (int i = 0; i < count; i++) {
-            String ep = prefix + i + ".";
-            String kind = props.getProperty(ep + "kind", "");
-            if ("FUNCTION_BLOCK".equals(kind)) {
-                extractBlockTags(props, ep + "fb.", pageName, out);
-            }
-            String operand = props.getProperty(ep + "operand", "").trim();
-            if (!operand.isEmpty() && isVirtualRegisterName(operand) && !out.containsKey(operand)) {
-                ScadaTag tag = new ScadaTag(operand, DataType.INT, TagSourceType.MFL_LINK);
-                tag.setMflOrigin(MflOrigin.VIRTUAL_REGISTER);
-                tag.setAddressOrRef(operand);
-                tag.setDescription("Virtual Register (" + pageName + ")");
-                tag.resetRuntimeToInitial();
-                out.put(tag.getName(), tag);
-            }
-            String srcOperand = props.getProperty(ep + "srcOperand", "").trim();
-            if (!srcOperand.isEmpty() && isVirtualRegisterName(srcOperand) && !out.containsKey(srcOperand)) {
-                ScadaTag tag = new ScadaTag(srcOperand, DataType.INT, TagSourceType.MFL_LINK);
-                tag.setMflOrigin(MflOrigin.VIRTUAL_REGISTER);
-                tag.setAddressOrRef(srcOperand);
-                tag.setDescription("Virtual Register (" + pageName + ")");
-                tag.resetRuntimeToInitial();
-                out.put(tag.getName(), tag);
-            }
+            extractLadderElement(props, prefix + i + ".", pageName, out);
+        }
+    }
+
+    private static void extractLadderElement(Properties props, String ep, String pageName, Map<String, ScadaTag> out) {
+        String kind = props.getProperty(ep + "kind", "");
+        if ("FUNCTION_BLOCK".equals(kind)) {
+            extractBlockTags(props, ep + "fb.", pageName, out);
+        }
+        String operand = props.getProperty(ep + "operand", "").trim();
+        if (!operand.isEmpty() && isVirtualRegisterName(operand) && !out.containsKey(operand)) {
+            ScadaTag tag = new ScadaTag(operand, DataType.INT, TagSourceType.MFL_LINK);
+            tag.setMflOrigin(MflOrigin.VIRTUAL_REGISTER);
+            tag.setAddressOrRef(operand);
+            tag.setDescription("Virtual Register (" + pageName + ")");
+            tag.resetRuntimeToInitial();
+            out.put(tag.getName(), tag);
+        }
+        String srcOperand = props.getProperty(ep + "srcOperand", "").trim();
+        if (!srcOperand.isEmpty() && isVirtualRegisterName(srcOperand) && !out.containsKey(srcOperand)) {
+            ScadaTag tag = new ScadaTag(srcOperand, DataType.INT, TagSourceType.MFL_LINK);
+            tag.setMflOrigin(MflOrigin.VIRTUAL_REGISTER);
+            tag.setAddressOrRef(srcOperand);
+            tag.setDescription("Virtual Register (" + pageName + ")");
+            tag.resetRuntimeToInitial();
+            out.put(tag.getName(), tag);
         }
     }
 

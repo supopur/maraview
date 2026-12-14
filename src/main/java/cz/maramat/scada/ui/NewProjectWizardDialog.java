@@ -341,6 +341,14 @@ public class NewProjectWizardDialog extends JDialog {
 
         initialScreenNameField = new JTextField("Overview", 20);
         bgPresetCombo = new JComboBox<>(BG_PRESETS);
+        String defaultBg = userConfig.getDefaultScreenBackgroundHex();
+        if (ScadaScreen.BG_WHITE.equalsIgnoreCase(defaultBg)) {
+            bgPresetCombo.setSelectedIndex(1);
+        } else if (ScadaScreen.BG_DARK_CONTROL_ROOM.equalsIgnoreCase(defaultBg)) {
+            bgPresetCombo.setSelectedIndex(2);
+        } else {
+            bgPresetCombo.setSelectedIndex(0);
+        }
         gridSizeSpin = new JSpinner(new SpinnerNumberModel(ScadaScreen.DEFAULT_GRID_SIZE_PX, 5, 40, 1));
         showGridCheck = new JCheckBox("Show alignment grid dots in Design Mode", userConfig.isShowGridByDefault());
 
@@ -432,6 +440,7 @@ public class NewProjectWizardDialog extends JDialog {
         scr.setGridSizePx(((Number) gridSizeSpin.getValue()).intValue());
         scr.setShowGrid(showGridCheck.isSelected());
 
+        boolean importedTags = false;
         String mflRaw = mflPathField.getText().trim();
         if (!mflRaw.isEmpty()) {
             p.setLinkedMflPath(mflRaw);
@@ -439,6 +448,7 @@ public class NewProjectWizardDialog extends JDialog {
             if (importMflTagsCheck.isSelected() && mflFile.isFile()) {
                 try {
                     MflTagImporter.importIntoProject(mflFile, p);
+                    importedTags = true;
                 } catch (IOException ex) {
                     JOptionPane.showMessageDialog(this,
                             "Project created, but failed to import .mfl tags:\n" + ex.getMessage(),
@@ -454,6 +464,14 @@ public class NewProjectWizardDialog extends JDialog {
             }
             String fileName = name.endsWith(".msl") ? name : (name + ".msl");
             File target = new File(dir, fileName);
+            if (target.exists()) {
+                int overwrite = JOptionPane.showConfirmDialog(this,
+                        "File \"" + target.getName() + "\" already exists.\nOverwrite it?",
+                        "Confirm Overwrite", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+                if (overwrite != JOptionPane.YES_OPTION) {
+                    return;
+                }
+            }
             try {
                 MslProjectSerializer.saveProject(p, target);
                 p.setDirty(false);
@@ -463,7 +481,7 @@ public class NewProjectWizardDialog extends JDialog {
                 return;
             }
         } else {
-            p.setDirty(false);
+            p.setDirty(importedTags);
         }
 
         this.createdProject = p;
